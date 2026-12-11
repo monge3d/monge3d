@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-FileCopyrightText: 2026 Monge3D contributors -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-monge3d-part">
+    <comment>Monge3D part or assembly</comment>
+    <glob pattern="*.mprt"/>
+  </mime-type>
+</mime-info>

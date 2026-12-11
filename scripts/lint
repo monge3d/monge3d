@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Monge3D contributors
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Usage: scripts/lint
+# Static analysis, type checking, licence allowlist and REUSE compliance.
+set -euo pipefail
+. "$(dirname "$0")/lib.sh"
+run_build scripts/in-container/lint.sh "$@"

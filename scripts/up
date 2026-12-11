@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Monge3D contributors
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Usage: scripts/up
+# Builds the engine, then starts the UI development server, which runs it, on
+# http://127.0.0.1:5173 (host loopback only).
+set -euo pipefail
+. "$(dirname "$0")/lib.sh"
+ensure_mountpoints
+run_build bash -c 'scripts/in-container/build.sh dev && . scripts/in-container/common.sh && ui_install >/dev/null'
+compose_cmd up -d dev
+echo "UI: http://127.0.0.1:5173  (remote: ssh -L 5173:127.0.0.1:5173 <user>@<server>)"

@@ -1,0 +1,49 @@
+{
+ "file": "nist/nist_ctc_01_asme1_rd-geometry",
+ "seed": 1,
+ "engine": "0.0.1",
+ "failure": {
+  "status": "exception",
+  "message": "moveFace: BRep_Tool:: TopoDS_Vertex hasn't gp_Pnt"
+ },
+ "original": 3,
+ "chain": [
+  {
+   "label": "resizeBlend x1.25 on cylinder boss",
+   "type": "resizeBlend",
+   "params": {
+    "faces": [
+     "imported:1#46"
+    ],
+    "radius": 62.5
+   },
+   "planar": false,
+   "area": 7853.981634,
+   "face": "imported:1#46",
+   "body": "1"
+  },
+  {
+   "label": "moveFace +5 on plane",
+   "type": "moveFace",
+   "params": {
+    "faces": [
+     "imported:1#1"
+    ],
+    "motion": {
+     "type": "distance",
+     "direction": [
+      0,
+      0,
+      -1
+     ],
+     "distance": 5
+    }
+   },
+   "expected": 63315.471,
+   "planar": true,
+   "area": 12663.09423,
+   "face": "imported:1#1",
+   "body": "1"
+  }
+ ]
+}

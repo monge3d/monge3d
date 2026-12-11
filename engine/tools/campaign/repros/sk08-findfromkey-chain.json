@@ -1,0 +1,148 @@
+{
+ "file": "freecad/Mechanical_Parts_Mountings_SK08_SK08-SK08",
+ "seed": 1,
+ "engine": "0.0.1",
+ "failure": {
+  "status": "exception",
+  "message": "the faces could not be moved by this distance: their neighbours cannot follow (NCollection_IndexedDataMap::FindFromKey)"
+ },
+ "original": 11,
+ "chain": [
+  {
+   "label": "moveFace +3 on plane",
+   "type": "moveFace",
+   "params": {
+    "faces": [
+     "imported:1#9"
+    ],
+    "motion": {
+     "type": "distance",
+     "direction": [
+      0,
+      -6.69999990784e-16,
+      -1
+     ],
+     "distance": 3
+    }
+   },
+   "expected": 1621.4502,
+   "planar": true,
+   "area": 540.4834111,
+   "face": "imported:1#9",
+   "body": "1"
+  },
+  {
+   "label": "moveFace -3 on plane",
+   "type": "moveFace",
+   "params": {
+    "faces": [
+     "imported:1#4"
+    ],
+    "motion": {
+     "type": "distance",
+     "direction": [
+      0,
+      1,
+      -6.69999990784e-16
+     ],
+     "distance": -3
+    }
+   },
+   "expected": -2403.9722,
+   "planar": true,
+   "area": 801.3240763,
+   "face": "imported:1#4",
+   "body": "1"
+  },
+  {
+   "label": "moveFace -5 on plane",
+   "type": "moveFace",
+   "params": {
+    "faces": [
+     "imported:1#9"
+    ],
+    "motion": {
+     "type": "distance",
+     "direction": [
+      0,
+      -6.69999990784e-16,
+      -1
+     ],
+     "distance": -5
+    }
+   },
+   "expected": -2072.4171,
+   "planar": true,
+   "area": 414.4834111,
+   "face": "imported:1#9",
+   "body": "1"
+  },
+  {
+   "label": "moveFace rotate 2 deg on plane",
+   "type": "moveFace",
+   "params": {
+    "faces": [
+     "imported:1#17"
+    ],
+    "motion": {
+     "type": "angle",
+     "axis": {
+      "type": "vector",
+      "point": [
+       0,
+       -3,
+       2
+      ],
+      "direction": [
+       0,
+       -1,
+       0
+      ]
+     },
+     "angle": 2
+    }
+   },
+   "expected": 3.0730277,
+   "planar": false,
+   "area": 44,
+   "face": "imported:1#17",
+   "body": "1"
+  },
+  {
+   "label": "deleteFace on plane",
+   "type": "deleteFace",
+   "params": {
+    "faces": [
+     "imported:1#11"
+    ]
+   },
+   "planar": false,
+   "area": 85.70864675,
+   "face": "imported:1#11",
+   "body": "1"
+  },
+  {
+   "label": "moveFace -1 on plane",
+   "type": "moveFace",
+   "params": {
+    "faces": [
+     "imported:1#9"
+    ],
+    "motion": {
+     "type": "distance",
+     "direction": [
+      0,
+      -6.69999990784e-16,
+      -1
+     ],
+     "distance": -1
+    }
+   },
+   "expected": -414.48341,
+   "planar": true,
+   "area": 414.4834111,
+   "face": "imported:1#9",
+   "body": "1"
+  }
+ ]
+}

@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Monge3D contributors
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Usage: scripts/help-shots [<scenario>...]
+# Copies the screenshots the help pages name, `![...](shots/<scenario>/<shot>.png)`, from the
+# captures of the visual bench (.logs/captures/<scenario>/NN-<shot>.png) into docs/help/shots/,
+# and removes the shots no page names any more. Run it after a full bench (capture --all): a shot
+# the bench did not take, or a scenario with no capture folder, is listed as missing and left as it
+# was, and the help panel shows a placeholder for it.
+# With scenarios given, only the shots of those scenarios are copied; the others, and the shots no
+# page names, are left alone: it refreshes a few shots after replaying a few scenarios.
+# Each shot is cut to the graphics window, where dialogs open, unless docs/help/shots.tsv gives it
+# another region (`<scenario>/<shot> <x> <y> <width> <height>`, or `full`), then reduced to 256
+# colours by the host's python3 with Pillow: the bench writes 1440 x 900 frames.
+# Exit status 1 when a shot is missing.
+set -euo pipefail
+root="$(cd "$(dirname "$0")/.." && pwd)"
+help="$root/docs/help"
+captures="$root/.logs/captures"
+shots="$help/shots"
+mkdir -p "$shots"
+
+mapfile -t named < <(grep -rhoE '\]\(shots/[a-z0-9-]+/[a-z0-9-]+\.png\)' "$help" --include='*.md' | sed -E 's/^\]\(shots\/(.*)\)$/\1/' | sort -u)
+only=("$@")
+
+missing=0
+copied=0
+for name in "${named[@]}"; do
+  scenario="${name%%/*}"
+  shot="${name#*/}"
+  shot="${shot%.png}"
+  if ((${#only[@]} > 0)) && [[ ! " ${only[*]} " == *" $scenario "* ]]; then continue; fi
+  # The bench numbers each shot by its order in the scenario: NN-<shot>.png.
+  # A scenario never played has no folder: find fails, which is a missing shot and not the end of the run.
+  found="$(find "$captures/$scenario" -maxdepth 1 -name "[0-9][0-9]-$shot.png" 2>/dev/null | sort | tail -n 1 || true)"
+  if [[ -z "$found" ]]; then
+    echo "missing: $name (scenario $scenario took no shot $shot)"
+    missing=1
+    continue
+  fi
+  mkdir -p "$shots/$scenario"
+  region="$(awk -v name="$scenario/$shot" '$1 == name { $1 = ""; print; exit }' "$help/shots.tsv" 2>/dev/null || true)"
+  # shellcheck disable=SC2086
+  python3 - "$found" "$shots/$name" ${region:-256 135 1184 741} <<'PY'
+import sys
+from PIL import Image
+source, target, *region = sys.argv[1:]
+image = Image.open(source).convert("RGB")
+if region != ["full"]:
+    x, y, width, height = map(int, region)
+    image = image.crop((x, y, x + width, y + height))
+image.quantize(colors=256, method=Image.Quantize.MEDIANCUT, dither=Image.Dither.NONE).save(target, optimize=True)
+PY
+  copied=$((copied + 1))
+done
+
+# Shots that no page names any more, only after a run over every scenario.
+while IFS= read -r file; do
+  relative="${file#"$shots"/}"
+  # A here-string, not a pipe: grep -q leaves early and pipefail would read that as "not named".
+  if ! grep -qxF "$relative" <<<"$(printf '%s\n' "${named[@]}")"; then
+    rm "$file"
+    echo "removed: $relative"
+  fi
+done < <(((${#only[@]} == 0)) && find "$shots" -name '*.png' | sort || true)
+((${#only[@]} == 0)) && find "$shots" -mindepth 1 -type d -empty -delete
+
+echo "help shots: ${copied} copied of ${#named[@]} named"
+exit "$missing"

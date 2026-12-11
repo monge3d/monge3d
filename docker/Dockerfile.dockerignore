@@ -1,0 +1,10 @@
+# SPDX-FileCopyrightText: 2026 Monge3D contributors
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# The build context of docker/Dockerfile is the repository: only what its first stage copies goes in.
+*
+!scripts/in-container/occt.sh
+!scripts/in-container/netgen.sh
+!scripts/windows/deps.lock
+!scripts/occt-patches/
+!engine/cmake/FindOCCT.cmake

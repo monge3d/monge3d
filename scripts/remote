@@ -1,0 +1,764 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Monge3D contributors
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Usage: scripts/remote [--bench <name>] [-C <worktree>] <test|lint|capture|build|mesh-spike|campaign|llm-eval> [args]
+#        scripts/remote [--bench <name>] [-C <worktree>] status | session | image | engine | windows | windows-gpu | linux | debian12 | server | desktop | clean [--all]
+# Runs a gate on a build bench: the worktree (default: the git checkout around
+# the current directory) is copied there, the same in-container script runs in
+# the same image, and .logs/ comes back. scripts/bench picks the bench.
+# Exit codes: those of the gate (0, 1, 3), 2 usage, 4 busy (this worktree
+# already has a remote run, or every slot there stayed taken for
+# MONGE3D_LOCK_WAIT seconds), 5 the bench is unreachable or was lost.
+# Settings, never in the repository: ~/.config/monge3d/remote/<bench>.env
+# (`env` without --bench) and ~/.config/monge3d/remote/known_hosts{,.benches}.
+#   MONGE3D_REMOTE_HOST   user@host, or `local` to run on this machine without ssh
+#   MONGE3D_REMOTE_NETNS  container whose network reaches the host, or `host`
+#   MONGE3D_REMOTE_KEY    ssh key; MONGE3D_REMOTE_PORT  ssh port (default 22)
+#   MONGE3D_REMOTE_LOCKS  lock files a run takes one of (default two slots there)
+#   MONGE3D_REMOTE_LOCK_ALL=1  the run takes every one of those locks, for a run as wide as the
+#                            machine: runs going finish first, runs started after it wait for it
+#   MONGE3D_REMOTE_CPUS, MONGE3D_REMOTE_MEM  limits of the job container (3, 6g)
+#   MONGE3D_REMOTE_BWLIMIT  rsync cap in KB/s for copies sent and logs fetched (a slow uplink stays usable)
+#   MONGE3D_REMOTE_RUN_ARGS  extra `docker run` arguments there, split on spaces
+#                            (a proxy and its certificate, for instance)
+#   MONGE3D_REMOTE_WINDOWS_HOME  on a WSL bench, the Windows user folder as WSL sees it
+#                            (/mnt/c/Users/<name>): windows, windows-gpu, deliver, downloads, pull
+#   MONGE3D_REMOTE_NO_SEND=1  an image that differs there is an error, never sent (slow uplink)
+#   MONGE3D_REMOTE_KEEP_THERE=1  windows leaves its archive and installer on the bench (see deliver)
+#   MONGE3D_REMOTE_IMAGE_THERE=1  the build image is built there from docker/Dockerfile and known by
+#                            its context digest (label org.monge3d.dockerfile), never sent from here
+#                            nor needed here; without it, it is this machine's, sent by `image`
+#   windows-gpu  starts the shell staged by the last `windows` run with --gpu-report on the bench's
+#            Windows, through WSL, and prints the graphics adapters and ray traced first-image times.
+#   llm-eval runs scripts/in-container/llm-eval.sh there with this side's MONGE3D_LLM_* settings, the
+#            endpoint reached from the bench (NODE_USE_ENV_PROXY: through the proxy of its env file);
+#            only .logs/llm-eval/ comes back. scripts/llm-eval --bench starts it.
+#   linux    builds the dev engine and the staged Linux desktop folder there.
+#   deb      (or debian12) builds local/monge3d-build-debian12 there from docker/Dockerfile.debian12
+#            (its base image is sent from here), the release engine and the .deb in it, installs
+#            that package in a clean container of each of `DEB_CHECK_BASES` there
+#            (scripts/linux/check-deb.sh), says which passed, and brings the .deb back into
+#            .logs/debian12/. MONGE3D_VERSION sets its version. Decisions 237 and 641.
+#   server   builds the self-hosted server image there from docker/Dockerfile.server, its context
+#            packed by scripts/server/context, and plays scripts/server/smoke.sh against it there.
+#   third-party-sources  assembles the archive of the third-party sources the packages
+#            redistribute (scripts/in-container/third-party-sources.sh); only
+#            .logs/third-party-sources/ comes back. scripts/third-party-sources starts it.
+#   desktop  opens that folder in the graphical session of the bench account, plays the desktop
+#            smoke run there (packaging/desktop/smoke.mjs --display) and brings its window captures
+#            back into .logs/captures/desktop-<bench>/; its arguments go to the shell.
+#            `desktop --open` only opens the shell there, until its window is closed
+#            (--ozone-platform=x11, for instance). The job container sees only the session's
+#            X11 and Wayland sockets, its X authority and /dev/dri, read-only, and has no network.
+# Decisions 122 and 145.
+set -uo pipefail
+. "$(dirname "$0")/lib.sh"
+
+UNREACHABLE=5
+REMOTE_IMAGE=local/monge3d-remote:latest
+CONF_DIR="$HOME/.config/monge3d/remote"
+
+# Runs on the bench, sent over ssh by `declare -f`. Arguments: name, locks, take them all (1 or
+# empty), wait, timeout, image, cpus, memory, extra docker args, pinned engine mount, gate script,
+# gate args. A relative lock lives under the bench's base.
+# Each lock has a claim file: a run looking for one slot holds the claim shared only while it tries
+# the slot, a run taking them all holds every claim exclusive from before its first slot to its end.
+# Runs already going finish, runs that start later wait: flock alone would let a stream of one-slot
+# runs keep the wide run waiting for ever.
+laptop_job() {
+  local base="$HOME/monge3d-remote" name="$1" locks="$2" all="$3" wait="$4" limit="$5" image="$6"
+  local cpus="$7" mem="$8" extra="$9" pinned="${10}"
+  shift 10
+  local wt="$base/wt/$name" cname="monge3d-remote-$name" slot="" lock xa pa
+  # The image's user is 1000. A bench account with another uid runs the job as itself, so the
+  # copy it owns stays writable, with a home of its own instead of the volume owned by 1000.
+  local user="1000:1000" home=(-v monge3d-remote-home:/home/builder)
+  # Under a rootless Docker the container's root is the account itself, the one owner of the copy.
+  if docker info --format '{{.SecurityOptions}}' 2>/dev/null | grep -q rootless; then
+    user="0:0"
+    mkdir -p "$base/home"
+    home=(-v "$base/home:/home/builder")
+  elif [ "$(id -u)" != 1000 ]; then
+    user="$(id -u):$(id -g)"
+    mkdir -p "$base/home"
+    home=(-v "$base/home:/home/builder")
+  fi
+  read -ra xa <<<"$extra"
+  read -ra pa <<<"${pinned:--v $base/pinned:/work/build/pinned:ro}"
+  mkdir -p "$base/pinned" "$wt/build/pinned" "$wt/ui/node_modules" "$wt/.logs"
+  touch "$wt"
+  find "$base/wt" -mindepth 1 -maxdepth 1 -type d -mtime +3 -exec rm -rf {} + 2>/dev/null
+  # A run whose connection dropped may still hold a slot.
+  docker rm -f "$cname" >/dev/null 2>&1
+  local deadline=$((SECONDS + wait)) fd
+  if [ "$all" = 1 ]; then
+    for lock in $locks; do
+      case "$lock" in /*) ;; *) lock="$base/$lock" ;; esac
+      exec {fd}>>"$lock.claim"
+      flock -w "$((deadline > SECONDS ? deadline - SECONDS : 0))" "$fd" || { echo "remote: could not claim ${lock##*/}" >&2; return 4; }
+    done
+    for lock in $locks; do
+      case "$lock" in /*) ;; *) lock="$base/$lock" ;; esac
+      exec {fd}>>"$lock"
+      flock -w "$((deadline > SECONDS ? deadline - SECONDS : 0))" "$fd" || { echo "remote: build slot ${lock##*/} stayed busy" >&2; return 4; }
+      slot+="${slot:++}${lock##*/}"
+    done
+  fi
+  while [ -z "$slot" ]; do
+    for lock in $locks; do
+      case "$lock" in /*) ;; *) lock="$base/$lock" ;; esac
+      exec 8>>"$lock.claim"
+      if flock -n -s 8; then
+        exec 9>>"$lock"
+        if flock -n 9; then slot=$lock; exec 8>&-; break; fi
+        exec 9>&-
+      fi
+      exec 8>&-
+    done
+    [ -n "$slot" ] && break
+    [ "$SECONDS" -ge "$deadline" ] && { echo "remote: every build slot stayed busy" >&2; return 4; }
+    sleep 5
+  done
+  [ -d "$wt/.git" ] || git -C "$wt" init -q
+  # scripts/bench reads this line to tell a run from one still waiting for a slot.
+  echo "remote: running in ${slot##*/}" >&2
+  # The build label lets this machine's guard tell a run under the lock from a stray one.
+  timeout -s TERM "$limit" docker run --rm --name "$cname" --init \
+    --user "$user" --cap-drop ALL --security-opt no-new-privileges:true \
+    --pids-limit 2048 --cpus "$cpus" --memory "$mem" --memory-swap "$mem" \
+    -e CMAKE_BUILD_PARALLEL_LEVEL="${cpus%.*}" -e CTEST_PARALLEL_LEVEL="${cpus%.*}" \
+    --label org.monge3d.project=monge3d --label org.monge3d.role=build \
+    -v "$wt:/work" "${home[@]}" \
+    "${pa[@]}" "${xa[@]}" -w /work \
+    "$image" "$@" </dev/null &
+  local pid=$!
+  # The caller keeps stdin open for the whole run: its end means the caller
+  # is gone, and nobody would read the result.
+  exec 3<&0
+  ( cat <&3 >/dev/null; kill -0 "$pid" 2>/dev/null && docker kill "$cname" ) >/dev/null 2>&1 &
+  wait "$pid"
+}
+
+# The same image gets another id under the containerd image store: compare its layers.
+fingerprint() { printf "docker image inspect -f '{{json .RootFS.Layers}}' %q | sha256sum | cut -c1-64" "$1"; }
+
+job_args() {
+  printf '%q ' "$1" "${MONGE3D_REMOTE_LOCKS:-slot-1.lock slot-2.lock}" "${MONGE3D_REMOTE_LOCK_ALL:-}" "$2" "${MONGE3D_REMOTE_TIMEOUT:-5400}" "$3" \
+    "${MONGE3D_REMOTE_CPUS:-3}" "${MONGE3D_REMOTE_MEM:-6g}" "${MONGE3D_REMOTE_RUN_ARGS:-}" "${4:-}"
+}
+
+# Everything below runs in the client container, on the network that reaches the
+# bench, or on this machine itself for a `local` bench, which needs no ssh.
+SRC="${MONGE3D_REMOTE_SRC:-/src}"
+SSH_OPTS=(-i /key -p "${MONGE3D_REMOTE_PORT:-22}" -o UserKnownHostsFile=/conf/known_hosts
+  -o GlobalKnownHostsFile=/conf/known_hosts.benches
+  -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=6
+  -o ServerAliveInterval=10 -o ServerAliveCountMax=3
+  -o ControlMaster=auto -o ControlPath=/tmp/cm-%C -o ControlPersist=120)
+if [ "${MONGE3D_REMOTE_HOST:-}" = local ]; then
+  rsh() { (cd && bash -c "$*"); }
+  at() { printf '%s/%s' "$HOME" "$1"; }
+else
+  rsh() { ssh "${SSH_OPTS[@]}" "$MONGE3D_REMOTE_HOST" "$@"; }
+  at() { printf '%s:%s' "$MONGE3D_REMOTE_HOST" "$1"; }
+fi
+# stdin closed: ssh would otherwise swallow the stream a caller pipes to the command that follows.
+reachable() { rsh true </dev/null 2>/dev/null; }
+need_windows_home() {
+  [ -n "${MONGE3D_REMOTE_WINDOWS_HOME:-}" ] \
+    || die "MONGE3D_REMOTE_WINDOWS_HOME is not set in $envfile: the Windows user folder as WSL sees it, /mnt/c/Users/<name>" 2
+}
+lost() { echo "remote: $MONGE3D_REMOTE_HOST unreachable" >&2; exit "$UNREACHABLE"; }
+
+# Runs on the bench, sent by `declare -f`. Under WSL the Linux disk is one file on a Windows drive
+# that grows and never gives space back, so the free space Linux reports says nothing of that drive:
+# prints "<free KB> <drive>" for the fullest drive holding a WSL disk, nothing outside WSL.
+windows_disk_free() {
+  grep -qs '^enabled' /proc/sys/fs/binfmt_misc/WSLInterop /proc/sys/fs/binfmt_misc/WSLInterop-late || return 0
+  local drives d
+  drives="$(timeout 20 /mnt/c/Windows/System32/reg.exe query 'HKCU\Software\Microsoft\Windows\CurrentVersion\Lxss' /s /v BasePath 2>/dev/null </dev/null \
+    | tr -d '\r' | sed -n 's/.*REG_[A-Z_]*SZ *\(\\\\?\\\)\{0,1\}\([A-Za-z]\):.*/\2/p' | tr A-Z a-z | sort -u)"
+  for d in ${drives:-c}; do
+    [ -d "/mnt/$d" ] && df -Pk "/mnt/$d" | awk -v d="$d" 'NR == 2 { print $4, toupper(d) ":" }'
+  done | sort -n | head -1
+}
+
+session() {
+  local name="$1" wait="$2" image="$3" want="$4" have pinned=""
+  shift 4
+  reachable || lost
+  # A job writes tens of GB of builds: below this the bench counts as busy and the next one is tried.
+  local min_kb=$(( ${MONGE3D_REMOTE_WINDOWS_MIN_GB:-40} * 1048576 )) host_free
+  host_free="$(rsh "bash -c $(printf %q "$(declare -f windows_disk_free); windows_disk_free")" 2>/dev/null)"
+  if [ -n "$host_free" ] && [ "${host_free%% *}" -lt "$min_kb" ]; then
+    echo "remote: Windows drive ${host_free#* } of $MONGE3D_REMOTE_HOST has $(( ${host_free%% *} / 1048576 )) GB free, under ${MONGE3D_REMOTE_WINDOWS_MIN_GB:-40}; compact the WSL disk there" >&2
+    exit 4
+  fi
+  have="$(rsh "$(fingerprint "$image")" 2>/dev/null)"
+  [ "$want" = "$have" ] || { echo "remote: $image there is not this one; run scripts/remote image" >&2; exit 1; }
+  # Compressed by the sending side, the bench for what comes back; rsync picks zstd when both ends
+  # have it and leaves already-compressed files (png, zip, gz) as they are.
+  local rs=(rsync -az ${MONGE3D_REMOTE_BWLIMIT:+--bwlimit="$MONGE3D_REMOTE_BWLIMIT"} -e "ssh ${SSH_OPTS[*]}")
+  rsh mkdir -p monge3d-remote/pinned "monge3d-remote/wt/$name" || lost
+  # A new checkout's first copy starts from the newest copy there: only the difference crosses the uplink.
+  rsh "cd monge3d-remote/wt && [ -e $name/.git ] || { from=\$(ls -td */ | grep -vx '$name/' | head -1);
+    [ -z \"\$from\" ] || rsync -a --exclude=/build --exclude=/.logs --exclude=/.git \"\$from\" $name/; }; true" || lost
+  if [ "$MONGE3D_REMOTE_HOST" = local ]; then
+    pinned="--mount type=volume,src=${PROJECT_SLUG}_build,dst=/work/build/pinned,volume-subpath=pinned,readonly"
+  elif [ -x /srvbuild/pinned/monge3d-engine ]; then
+    "${rs[@]}" /srvbuild/pinned/monge3d-engine "$(at monge3d-remote/pinned/)" \
+      || { reachable || lost; echo "remote: could not send the pinned engine" >&2; exit 1; }
+  fi
+  "${rs[@]}" --delete --delete-excluded \
+    --filter='P /build/' --filter='P /ui/node_modules/' --filter='P /.logs/' --filter='P /.git/' \
+    --include-from="$SRC/.logs/.remote-filter" --exclude='*' \
+    "$SRC/" "$(at "monge3d-remote/wt/$name/")" \
+    || { reachable || lost; echo "remote: could not send the worktree" >&2; exit 1; }
+  local quoted rc parent=$$
+  quoted="$(job_args "$name" "$wait" "$image" "$pinned")$(printf '%q ' "$@")"
+  # The job stops when this script does: its stdin ends with the loop below.
+  rsh "bash -c $(printf %q "$(declare -f laptop_job); laptop_job $quoted")" \
+    < <(while kill -0 "$parent" 2>/dev/null; do sleep 5; done)
+  rc=$?
+  if [ "$rc" -eq 255 ]; then lost; fi
+  local back="${MONGE3D_REMOTE_FETCH:+$MONGE3D_REMOTE_FETCH/}"
+  mkdir -p "$SRC/.logs/$back"
+  "${rs[@]}" --exclude='.remote-*' "$(at "monge3d-remote/wt/$name/.logs/$back")" "$SRC/.logs/$back" \
+    || { reachable || lost; echo "remote: could not fetch .logs" >&2; exit 1; }
+  exit "$rc"
+}
+
+send_image() {
+  local want="$1" image="$2" old
+  # Without </dev/null this ssh reads the head of the `docker save` stream meant for zstd.
+  old="$(rsh docker image inspect -f '{{.Id}}' "$image" </dev/null 2>/dev/null)"
+  zstd -q -T0 -3 | rsh "zstd -dq | docker load -q >/dev/null && \
+    new=\$(docker image inspect -f '{{.Id}}' $image) && [ \"\$($(fingerprint "$image"))\" = $want ] && \
+    { [ -z '$old' ] || [ '$old' = \"\$new\" ] || docker rmi '$old' >/dev/null 2>&1; true; }"
+}
+
+# Runs on the bench, sent by `declare -f`: builds image $1 from the context on stdin, a tar holding
+# the Dockerfile $4, unless the image there was built from the same context ($2, its SHA-256). The
+# build runs detached and a lost connection leaves it going: the next call waits for it. The proxy
+# variables of the env file $3 there, if any, reach apt and curl.
+bench_build() {
+  local image="$1" sum="$2" envfile="$3" dockerfile="$4" d="monge3d-remote/image-$2" k v
+  if [ "$(docker image inspect -f '{{index .Config.Labels "org.monge3d.dockerfile"}}' "$image" 2>/dev/null)" = "$sum" ]; then
+    cat >/dev/null; return 0
+  fi
+  mkdir -p "$d"
+  if [ -f "$d/pid" ] && kill -0 "$(cat "$d/pid")" 2>/dev/null; then
+    cat >/dev/null
+    echo "remote: $image is already being built there" >&2
+  else
+    cat >"$d/context.tar"
+    rm -f "$d/rc"
+    echo "remote: building $image there (half an hour when Open CASCADE is built again)" >&2
+    # Read, not sourced: a value may hold any character.
+    [ -z "$envfile" ] || while IFS='=' read -r k v; do
+      case "$k" in http_proxy|https_proxy|no_proxy|HTTP_PROXY|HTTPS_PROXY|NO_PROXY) export "$k=$v" ;; esac
+    done <"$envfile"
+    # The bridge of a WSL bench reaches no proxy: a build through one runs on the host's network.
+    local net=""; [ -z "$envfile" ] || net="--network=host"
+    setsid nohup sh -c 'docker build $5 --label org.monge3d.dockerfile="$1" -t "$2" \
+      --build-arg http_proxy --build-arg https_proxy --build-arg no_proxy \
+      --build-arg HTTP_PROXY --build-arg HTTPS_PROXY --build-arg NO_PROXY -f "$3" - <"$4/context.tar" >"$4/build.log" 2>&1
+      echo $? >"$4/rc.tmp" && mv "$4/rc.tmp" "$4/rc"' sh "$sum" "$image" "$dockerfile" "$d" "$net" </dev/null >/dev/null 2>&1 &
+    echo $! >"$d/pid"
+  fi
+  while [ ! -f "$d/rc" ]; do sleep 15; done
+  [ "$(cat "$d/rc")" = 0 ] && return 0
+  tail -n 30 "$d/build.log" >&2
+  return 1
+}
+
+build_image() {
+  # The context is stdin: ssh would read it for the probe.
+  reachable </dev/null || lost
+  # gzip, not zstd: a bench that builds its own image may have no zstd outside the container.
+  gzip -1 | rsh "gzip -dc | bash -c $(printf %q "$(declare -f bench_build); bench_build $(printf '%q ' "$@")")"
+  local rc=$?
+  [ "$rc" -eq 255 ] && lost
+  return "$rc"
+}
+
+case "${1:-}" in
+  __session) shift; session "$@" ;;
+  __build-image) shift; build_image "$@"; exit ;;
+  __send-image) shift; send_image "$@"; exit ;;
+  __rsh) shift; reachable || lost; rsh "$@"; exit ;;
+  __fetch)
+    reachable || lost
+    mkdir -p "$SRC/.logs/$4"
+    rsync -az ${MONGE3D_REMOTE_BWLIMIT:+--bwlimit="$MONGE3D_REMOTE_BWLIMIT"} -e "ssh ${SSH_OPTS[*]}" "$(at "monge3d-remote/wt/$2/$3")" "$SRC/.logs/$4/" \
+      || { reachable || lost; echo "remote: nothing built there at $3 for this checkout" >&2; exit 1; }
+    exit ;;
+esac
+
+# Host side.
+target="" bench=""
+if [ "${1:-}" = --bench ]; then bench="$2"; shift 2; fi
+if [ "${1:-}" = -C ]; then target="$2"; shift 2; fi
+cmd="${1:-}"
+[ "$cmd" = deb ] && cmd=debian12
+[ -n "$cmd" ] || die "usage: scripts/remote [--bench <name>] [-C <worktree>] <test|lint|capture|build|engine|windows|windows-gpu|linux|deb|server|third-party-sources|desktop|status|session|image|clean> [args]" 2
+shift
+target="$(git -C "${target:-$PWD}" rev-parse --show-toplevel 2>/dev/null)" || die "not inside a git checkout" 2
+
+case "$bench" in */*|.*) die "bad bench name: $bench" 2 ;; esac
+envfile="$CONF_DIR/${bench:-env}${bench:+.env}"
+[ -r "$envfile" ] || die "no $envfile: this bench is not configured" "$UNREACHABLE"
+# shellcheck disable=SC1090
+. "$envfile"
+: "${MONGE3D_REMOTE_HOST:?}"
+if [ "$MONGE3D_REMOTE_HOST" != local ]; then
+  : "${MONGE3D_REMOTE_NETNS:?}" "${MONGE3D_REMOTE_KEY:?}"
+  if [ "$MONGE3D_REMOTE_NETNS" != host ]; then
+    docker inspect -f '{{.State.Running}}' "$MONGE3D_REMOTE_NETNS" 2>/dev/null | grep -q true \
+      || die "the network container $MONGE3D_REMOTE_NETNS is not running" "$UNREACHABLE"
+  fi
+  docker image inspect "$REMOTE_IMAGE" >/dev/null 2>&1 \
+    || docker build -q -t "$REMOTE_IMAGE" -f "$REPO_ROOT/docker/Dockerfile.remote" "$REPO_ROOT/docker" >/dev/null \
+    || die "could not build $REMOTE_IMAGE"
+fi
+
+# The worktree name plus a hash of its path: two checkouts never share a copy.
+name="$(basename "$target" | tr -c 'A-Za-z0-9_.\n-' '-')-$(printf '%s' "$target" | sha1sum | cut -c1-8)"
+
+pass_env=(MONGE3D_REMOTE_BWLIMIT MONGE3D_REMOTE_HOST MONGE3D_REMOTE_PORT MONGE3D_REMOTE_TIMEOUT MONGE3D_REMOTE_LOCKS MONGE3D_REMOTE_LOCK_ALL
+  MONGE3D_REMOTE_CPUS MONGE3D_REMOTE_MEM MONGE3D_REMOTE_RUN_ARGS MONGE3D_REMOTE_FETCH)
+client() {
+  local v
+  if [ "$MONGE3D_REMOTE_HOST" = local ]; then
+    [ "$1" = -i ] && shift
+    [ "$1" = --src ] && shift
+    for v in "${pass_env[@]}"; do [ -n "${!v+x}" ] && export "${v?}"; done
+    MONGE3D_REMOTE_SRC="$target" bash "$REPO_ROOT/scripts/remote" "$@"
+    return
+  fi
+  local net="container:$MONGE3D_REMOTE_NETNS"
+  [ "$MONGE3D_REMOTE_NETNS" = host ] && net=host
+  local flags=(--rm --init --network "$net" --user 1000:1000
+    --cap-drop ALL --security-opt no-new-privileges:true
+    -v "$MONGE3D_REMOTE_KEY:/key:ro" -v "$CONF_DIR:/conf:ro" -v "$REPO_ROOT/scripts:/tool:ro")
+  for v in "${pass_env[@]}"; do [ -n "${!v+x}" ] && flags+=(-e "$v=${!v}"); done
+  [ "$1" = -i ] && { flags+=(-i); shift; }
+  [ "$1" = --src ] && { flags+=(-v "$target:/src" -v "${PROJECT_SLUG}_build:/srvbuild:ro"); shift; }
+  docker run "${flags[@]}" "$REMOTE_IMAGE" bash /tool/remote "$@"
+}
+
+prune_copies() {
+  local keep="" p builds=0
+  [ "${1:-}" = --builds ] && builds=1
+  while read -r p; do
+    keep+=" $(basename "$p" | tr -c 'A-Za-z0-9_.\n-' '-')-$(printf '%s' "$p" | sha1sum | cut -c1-8)"
+  done < <(git -C "$REPO_ROOT" worktree list --porcelain | sed -n 's/^worktree //p')
+  client __rsh "keep='$keep'; builds=$builds; cd monge3d-remote/wt 2>/dev/null || exit 0
+    running=\" \$(docker ps --format '{{.Names}}' | tr '\\n' ' ') \"
+    for d in */; do d=\${d%/}
+      case \"\$running\" in *\" monge3d-remote-\$d \"*) echo \"busy \$d\"; continue ;; esac
+      case \" \$keep \" in
+        *\" \$d \"*) [ \$builds = 1 ] && [ -d \"\$d/build\" ] && find \"\$d/build\" -mindepth 1 -maxdepth 1 ! -name pinned -exec rm -rf {} + && echo \"build of \$d\" ;;
+        *) rm -rf \"\$d\" && echo \"removed \$d\" ;;
+      esac
+    done
+    # Under the floor, the builds of the copies kept go too, oldest first: a bench never fills up. Under
+    # WSL the Windows drive is the one that fills; deleting gives it space back only on a sparse disk.
+    $(declare -f windows_disk_free)
+    wd=\$(windows_disk_free); wd=\${wd#* }; wd=\$(printf %s \"\${wd%:}\" | tr A-Z a-z)
+    for d in \$(ls -tr); do
+      free=\$(df -Pk \$HOME | awk 'NR==2 {print \$4}')
+      [ -n \"\$wd\" ] && w=\$(df -Pk /mnt/\$wd | awk 'NR==2 {print \$4}') && [ \"\$w\" -lt \"\$free\" ] && free=\$w
+      [ \"\$free\" -ge $(( (${MONGE3D_REMOTE_WINDOWS_MIN_GB:-40} + 20) * 1048576 )) ] && break
+      case \"\$running\" in *\" monge3d-remote-\$d \"*) continue ;; esac
+      [ -d \"\$d/build\" ] && find \"\$d/build\" -mindepth 1 -maxdepth 1 ! -name pinned -exec rm -rf {} + && echo \"build of \$d (disk)\"
+    done; df -h \$HOME | tail -1"
+}
+
+WINDOWS_IMAGE=local/monge3d-build-windows:latest
+
+# Runs on the bench, sent by `declare -f`: the packaged mesher and engine started through WSL
+# interop. A static constructor that crashes ends a program before `main` with 0xC0000005, seen
+# by WSL as exit 5 (decision 307); the mesher without arguments prints its usage and exits 2.
+# The binaries run from a folder of the Windows disk: WSL cannot start a .exe that sits on its own
+# Linux filesystem (exec fails with "Invalid argument", whatever the working directory).
+windows_smoke() {
+  local src="$HOME/monge3d-remote/wt/$1/build/win/stage/Monge3D/resources/app/engine" dir out rc
+  if ! grep -qs '^enabled' /proc/sys/fs/binfmt_misc/WSLInterop /proc/sys/fs/binfmt_misc/WSLInterop-late; then
+    echo "remote: no Windows interop on this bench, the Windows binaries were not started"
+    return 0
+  fi
+  [ -n "${2:-}" ] || { echo "remote: MONGE3D_REMOTE_WINDOWS_HOME is not set for this bench, the Windows binaries were not started" >&2; return 1; }
+  [ -d "$src" ] || { echo "remote: no packaged engine in $src" >&2; return 1; }
+  dir="$2/.monge3d-smoke-$$"
+  mkdir -p "$dir" && cp -r "$src/." "$dir/" || { rm -rf "$dir"; echo "remote: could not copy the engine to $dir" >&2; return 1; }
+  cd "$dir" || { rm -rf "$dir"; return 1; }
+  # Interop that is on but cannot start a Windows program says so apart from a crashing binary.
+  if out="$(timeout 60 /mnt/c/Windows/System32/hostname.exe 2>&1 </dev/null)"; [ -z "$out" ] || [[ "$out" == *"Invalid argument"* ]]; then
+    cd /; rm -rf "$dir"
+    echo "remote: Windows interop is enabled but cannot start programs (WSL exec error: ${out:0:200})" >&2
+    return 1
+  fi
+  out="$(timeout 120 ./monge3d-mesher.exe 2>&1 </dev/null)"; rc=$?
+  if [ "$rc" -ne 2 ] || ! grep -q '^usage: monge3d-mesher' <<<"$out"; then
+    cd /; rm -rf "$dir"
+    echo "remote: monge3d-mesher.exe without arguments exited $rc instead of 2 with its usage: ${out:0:300}" >&2
+    return 1
+  fi
+  out="$(timeout 120 ./monge3d-engine.exe --version 2>&1 </dev/null)"; rc=$?
+  cd /; rm -rf "$dir"
+  if [ "$rc" -ne 0 ] || [ -z "$out" ]; then
+    echo "remote: monge3d-engine.exe --version exited $rc: ${out:0:300}" >&2
+    return 1
+  fi
+  echo "remote: Windows mesher and engine start (engine ${out//$'\r'/})"
+}
+# Runs on the bench, sent by `declare -f`: the staged shell of the last `windows` run started with
+# `--gpu-report`, which opens no window (decision 350). Twice on the high-performance card, the second
+# finding the shader cache of the first, then once on the card Windows gives by default, in a profile
+# of its own; the adapters, the phase times and the shell's log are printed. Further arguments go to
+# the shell (`--use-angle=gl`, for instance).
+windows_gpu_report() {
+  local src="$HOME/monge3d-remote/wt/$1/build/win/stage/Monge3D" home="$2" dir run where extra rc
+  shift 2
+  if ! grep -qs '^enabled' /proc/sys/fs/binfmt_misc/WSLInterop /proc/sys/fs/binfmt_misc/WSLInterop-late; then
+    echo "remote: no Windows interop on this bench" >&2
+    return 1
+  fi
+  [ -f "$src/Monge3D.exe" ] || { echo "remote: no staged Monge3D.exe in $src: run windows first" >&2; return 1; }
+  dir="$home/.monge3d-gpu-report-$$"
+  mkdir -p "$dir/default" && cp -r "$src/." "$dir/app/" || { rm -rf "$dir"; echo "remote: could not copy the shell to $dir" >&2; return 1; }
+  cd "$dir" || { rm -rf "$dir"; return 1; }
+  for run in high-cold high-warm default/default; do
+    extra=()
+    [ "$run" = default/default ] && extra=(--gpu-report-default-card)
+    where="$(wslpath -w "$dir/$run.json")"
+    timeout 300 ./app/Monge3D.exe "--gpu-report=$where" "${extra[@]}" "$@" </dev/null >/dev/null 2>&1; rc=$?
+    echo "== $run (exit $rc)"
+    grep -E '^  "gpu"|"summary"|"error"' "$run.json" 2>/dev/null || echo "no report"
+  done
+  echo "== logs"
+  cat monge3d-gpu-report-profile/desktop.log default/monge3d-gpu-report-profile/desktop.log 2>/dev/null
+  cd /; rm -rf "$dir"
+}
+DEBIAN12_IMAGE=local/monge3d-build-debian12:latest
+DEBIAN12_BASE=debian:bookworm
+DEB_CHECK_BASES="debian:bookworm debian:trixie ubuntu:24.04 ubuntu:26.04"
+local_image_id() { bash -c "set -o pipefail; $(fingerprint "${1:-$PROJECT_IMAGE}")"; }
+
+ensure_image() {
+  local image="${1:-$PROJECT_IMAGE}" want have
+  want="$(local_image_id "$image")" || die "no $image here to send"
+  have="$(client __rsh "$(fingerprint "$image")" 2>/dev/null)"
+  [ $? -eq "$UNREACHABLE" ] && lost
+  [ "$want" = "$have" ] && return 0
+  [ "${MONGE3D_REMOTE_NO_SEND:-}" = 1 ] && die "$image differs there and MONGE3D_REMOTE_NO_SEND=1 forbids sending it" 1
+  echo "remote: sending $image (a few minutes)" >&2
+  (
+    flock -w 3600 8 || die "another image send is stuck" 4
+    have="$(client __rsh "$(fingerprint "$image")" 2>/dev/null)"
+    [ "$want" = "$have" ] && exit 0
+    docker save "$image" | client -i __send-image "$want" "$image"
+  ) 8>>"$CONF_DIR/.image-${bench:-env}.lock" || die "the image did not arrive" 1
+}
+
+case "$cmd" in
+  test|lint|capture|build|windows|windows-gpu|linux|debian12|server|desktop|mesh-spike|campaign|llm-eval|replay|flex|third-party-sources) ;;
+  status)
+    client __rsh "echo reachable; nproc; cat /proc/loadavg; free -h | sed -n 2p; df -h \$HOME | tail -1; \
+      echo image \$($(fingerprint "$PROJECT_IMAGE")); \
+      du -sh monge3d-remote/wt/* monge3d-remote/home monge3d-remote/pinned 2>/dev/null; true"
+    rc=$?; [ "$rc" -eq 0 ] || exit "$rc"
+    client __rsh "bash -c $(printf %q "$(declare -f windows_disk_free); f=\$(windows_disk_free); [ -z \"\$f\" ] || echo \"windows \${f#* } \$(( \${f%% *} / 1048576 )) GB free\"")"
+    echo "image here $(local_image_id)"; exit 0 ;;
+  image) ensure_image; exit ;;
+  # The graphical sessions of the bench: who is logged in, which display, which sockets.
+  session)
+    client __rsh 'id -un; id -u; loginctl list-sessions --no-legend 2>/dev/null
+      for s in $(loginctl list-sessions --no-legend 2>/dev/null | awk "{print \$1}"); do
+        loginctl show-session "$s" -p Name -p Type -p Class -p State -p Active -p Display -p Desktop -p Remote 2>/dev/null | paste -sd" "
+      done
+      ls -l /tmp/.X11-unix/ 2>/dev/null; ls -ld /run/user/*/ 2>/dev/null
+      ls -l /run/user/$(id -u)/ 2>/dev/null | grep -E "wayland|bus|xauth|mutter" 
+      ps -eo user:12,pid,args | grep -E "[X]wayland|[X]org|[g]nome-shell|[k]win_|[p]lasmashell|[x]fwm4" | cut -c1-160
+      ls -a /run/user/$(id -u)/ | grep -iE "xauth|xwayland"
+      for p in $(pgrep -u "$(id -u)" -x gnome-shell; pgrep -u "$(id -u)" -x kwin_wayland; pgrep -u "$(id -u)" -x plasmashell); do
+        tr "\0" "\n" </proc/$p/environ | grep -E "^(XDG_CURRENT_DESKTOP|XDG_SESSION_TYPE|DISPLAY|WAYLAND_DISPLAY|XAUTHORITY|GDK_SCALE)="; break
+      done
+      DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus gsettings get org.gnome.desktop.interface text-scaling-factor 2>/dev/null
+      DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus gsettings get org.gnome.mutter experimental-features 2>/dev/null
+      lspci 2>/dev/null | grep -iE "vga|3d"; ls /dev/dri 2>/dev/null | paste -sd" "; id
+      docker info --format "{{.SecurityOptions}}" 2>/dev/null; docker image ls --format "{{.Repository}}:{{.Tag}}" | grep monge3d
+      cat /etc/os-release | grep PRETTY; true'
+    exit ;;
+  # The dev engine the last test or capture built there, with the mesher it runs from beside itself,
+  # into .logs/remote-engine/, so a verified binary can be pinned here without compiling on this machine.
+  engine)
+    client --src __fetch "$name" build/dev/engine/monge3d-engine remote-engine
+    client --src __fetch "$name" build/dev/engine/monge3d-mesher remote-engine
+    exit ;;
+  # Copies whose checkout no longer exists here go; with --builds, the build/ of those kept too,
+  # but for build/pinned, the mount point of the pinned engine.
+  # A copy a job container is using is left alone.
+  prune) prune_copies "${1:-}"; exit ;;
+  # The Windows archive (.zip) or installer (.exe) built there, copied into the Windows Downloads
+  # of a WSL bench as $1.
+  deliver)
+    [[ "${1:-}" =~ ^[A-Za-z0-9._-]+\.(zip|exe)$ ]] || die "usage: deliver <name>.zip | <name>.exe" 2
+    built=monge3d-windows-x64.zip
+    [[ "$1" == *.exe ]] && built=monge3d-setup-x64.exe
+    need_windows_home
+    dest="$(printf %q "$MONGE3D_REMOTE_WINDOWS_HOME/Downloads/$1")"
+    client __rsh "cp monge3d-remote/wt/$name/build/win/$built $dest && ls -l $dest"
+    exit ;;
+  # The files the person left in the Windows Downloads of a WSL bench, newest first, to name one for pull.
+  downloads)
+    need_windows_home
+    client __rsh "ls -lt --time-style=+%F_%H:%M $(printf %q "$MONGE3D_REMOTE_WINDOWS_HOME/Downloads") | sed -n 2,21p"
+    exit ;;
+  # A file the person left in the Windows Downloads of a WSL bench, brought into .logs/pulled/.
+  pull)
+    [[ "${1:-}" =~ ^[A-Za-z0-9\ ._/-]+$ && "$1" != *..* ]] || die "usage: pull <path under Downloads>" 2
+    need_windows_home
+    client __rsh "mkdir -p monge3d-remote/wt/$name/pulled && cp $(printf %q "$MONGE3D_REMOTE_WINDOWS_HOME/Downloads/$1") monge3d-remote/wt/$name/pulled/" || exit 1
+    client --src __fetch "$name" "pulled/$(basename "$1")" pulled
+    exit ;;
+  clean)
+    if [ "${1:-}" = --all ]; then client __rsh 'rm -rf monge3d-remote/wt'; else client __rsh "rm -rf monge3d-remote/wt/$name"; fi
+    exit ;;
+  *) die "unknown gate: $cmd" 2 ;;
+esac
+case "$cmd ${1:-}" in
+  "capture --pin") die "capture --pin pins the engine of this machine; run it here" 2 ;;
+esac
+
+mkdir -p "$target/.logs"
+exec 7>>"$target/.logs/.remote.lock"
+flock -n 7 || die "a remote run from this worktree is already going" 4
+
+# Tracked and untracked-not-ignored files that exist, as anchored rsync rules,
+# with every parent directory so that rsync walks down to them.
+git -C "$target" ls-files -co --exclude-standard -z \
+  | (cd "$target" && while IFS= read -r -d '' f; do [ -e "$f" ] && printf '%s\n' "$f"; done) \
+  | awk '{ n = split($0, p, "/"); d = ""; for (i = 1; i < n; i++) { d = d "/" p[i]; if (!(d in seen)) { seen[d]; print d "/" } } print "/" $0 }' \
+  | sed 's/[][*?\\]/\\&/g' > "$target/.logs/.remote-filter"
+# The build identity is ignored by git and travels with the copy all the same.
+"$REPO_ROOT/scripts/build-info" "$target" >/dev/null && echo /.build-info.json >> "$target/.logs/.remote-filter"
+# mesh-spike: STEP files given as arguments travel too, even when git ignores them (an imported part
+# is never committed; keep it outside .logs/, which a copy never receives).
+if [ "$cmd" = mesh-spike ]; then
+  for f in "$@"; do
+    case "$f" in /*|*..*|.logs/*) continue ;; esac
+    [ -f "$target/$f" ] || continue
+    printf '%s\n' "$f" \
+      | awk '{ n = split($0, p, "/"); d = ""; for (i = 1; i < n; i++) { d = d "/" p[i]; print d "/" } print "/" $0 }' \
+      | sed 's/[][*?\\]/\\&/g' >> "$target/.logs/.remote-filter"
+  done
+fi
+# campaign: the corpus cache and the private parts travel too, though git ignores them.
+if [ "$cmd" = campaign ]; then
+  for d in .corpus local-step; do
+    [ -d "$target/$d" ] || continue
+    (cd "$target" && find "$d" -type f ! -path '.corpus/archives/*') \
+      | awk '{ n = split($0, p, "/"); d = ""; for (i = 1; i < n; i++) { d = d "/" p[i]; print d "/" } print "/" $0 }' \
+      | sed 's/[][*?\\]/\\&/g' >> "$target/.logs/.remote-filter"
+  done
+fi
+# The env file of the job there: its proxy variables reach the image builds too.
+job_envfile="$(sed -n 's/.*--env-file[ =]\([^ ]*\).*/\1/p' <<<"${MONGE3D_REMOTE_RUN_ARGS:-}")"
+# Builds image $1 there from the Dockerfile $2 and what its first stage copies, packed as a tar that
+# depends on their contents only, so that its digest says when the image must be built again
+# (decision 488); prints the fingerprint of the image there.
+# The context of an image built on a bench: its Dockerfile and what its first stage reads.
+pack_context() {
+  if [ "$1" = docker/Dockerfile.server ]; then "$target/scripts/server/context" "$target"; return; fi
+  (cd "$target" && tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -cf - "$1" \
+    scripts/in-container/occt.sh scripts/in-container/netgen.sh scripts/windows/deps.lock scripts/occt-patches \
+    engine/cmake/FindOCCT.cmake)
+}
+
+# Checkouts with different patches or pins build different images there: each gets a tag of its own
+# context, so that one run cannot rebuild the image another is about to start in.
+there_tag() { printf '%s-%s' "$1" "$(pack_context "$2" | sha256sum | cut -c1-12)"; }
+
+# Sends base image $1 there unless the bench holds one under that name: replacing it would rebuild
+# every image made from it.
+send_base() {
+  client __rsh "docker image inspect $(printf %q "$1") >/dev/null 2>&1" 2>/dev/null && return 0
+  [ $? -eq "$UNREACHABLE" ] && lost
+  docker image inspect "$1" >/dev/null 2>&1 || docker pull -q "$1" >/dev/null || return 1
+  ensure_image "$1"
+}
+
+build_there() {
+  local image="$1" dockerfile="$2" context sum base
+  # A bench behind a proxy may reach no registry: the bases come from this machine.
+  for base in $(awk 'toupper($1) == "FROM" { print $2 }' "$target/$dockerfile" | sort -u); do
+    send_base "$base" || die "could not pull $base here"
+  done
+  context="$(mktemp)"
+  pack_context "$dockerfile" >"$context" || { rm -f "$context"; die "could not pack the context of $dockerfile"; }
+  sum="$(sha256sum <"$context" | cut -c1-64)"
+  # Two runs building the same image there would build it twice.
+  (
+    flock -w 7200 8 || die "another image build is stuck" 4
+    client -i __build-image "$image" "$sum" "$job_envfile" "$dockerfile" <"$context"
+  ) 8>>"$CONF_DIR/.image-${bench:-env}.lock"
+  local rc=$?
+  rm -f "$context"
+  [ "$rc" -eq "$UNREACHABLE" ] && lost
+  [ "$rc" -eq 0 ] || die "$image did not build there" "$rc"
+  client __rsh "$(fingerprint "$image")" || lost
+}
+
+if [ "${MONGE3D_REMOTE_IMAGE_THERE:-}" = 1 ]; then
+  echo "built there from docker/Dockerfile" > "$target/.logs/.remote-image"
+else
+  local_image_id > "$target/.logs/.remote-image" || die "no $PROJECT_IMAGE here"
+fi
+lock_wait="${MONGE3D_LOCK_WAIT:-2700}"
+
+if [ "$cmd" = debian12 ]; then
+  if [ -n "${MONGE3D_VERSION:-}" ]; then
+    [[ "$MONGE3D_VERSION" =~ ^[0-9]{4}\.(0[1-9]|[1-4][0-9]|5[0-3])(\.[1-9][0-9]*)?$ ]] \
+      || die "MONGE3D_VERSION=$MONGE3D_VERSION is neither YYYY.WW nor YYYY.WW.N" 2
+    export MONGE3D_REMOTE_RUN_ARGS="${MONGE3D_REMOTE_RUN_ARGS:-} -e MONGE3D_VERSION=$MONGE3D_VERSION"
+  fi
+  # The benches may reach Docker Hub through no proxy: the base comes from this machine, the
+  # packages from the Debian mirrors through the proxy of the job's env file.
+  docker image inspect "$DEBIAN12_BASE" >/dev/null 2>&1 || docker pull -q "$DEBIAN12_BASE" >/dev/null \
+    || die "could not pull $DEBIAN12_BASE here"
+  ensure_image "$DEBIAN12_BASE"
+  DEBIAN12_IMAGE="$(there_tag "$DEBIAN12_IMAGE" docker/Dockerfile.debian12)"
+  deb12_id="$(build_there "$DEBIAN12_IMAGE" docker/Dockerfile.debian12)" || exit
+  # package downloads Electron, so the job keeps the default network.
+  (client --src __session "$name" "$lock_wait" "$DEBIAN12_IMAGE" "$deb12_id" scripts/linux/build-debian12.sh) || exit
+  # One package for every release (decision 641): each base checks it in a clean container.
+  verdicts="" failed=0
+  for base in $DEB_CHECK_BASES; do
+    if ! send_base "$base"; then
+      verdicts+="skipped $base: could not pull it here"$'\n'
+      continue
+    fi
+    echo "== $base"
+    # apt needs root and its usual capabilities; the package is read-only and the container goes.
+    if client __rsh "deb=\$(ls monge3d-remote/wt/$name/.logs/debian12/monge3d_*_amd64.deb | tail -n 1) &&
+      docker run --rm --init ${job_envfile:+--env-file $job_envfile} --security-opt no-new-privileges:true \\
+        --label org.monge3d.project=monge3d -v \$HOME/monge3d-remote/wt/$name:/work:ro $base \\
+        bash /work/scripts/linux/check-deb.sh /work/\${deb#monge3d-remote/wt/$name/}"; then
+      verdicts+="ok      $base"$'\n'
+    else
+      [ $? -eq "$UNREACHABLE" ] && lost
+      verdicts+="FAILED  $base"$'\n'
+      failed=1
+    fi
+  done
+  printf '== package checks\n%s' "$verdicts"
+  exit "$failed"
+fi
+
+if [ "$cmd" = server ]; then
+  SERVER_IMAGE="$(there_tag local/monge3d-server docker/Dockerfile.server)"
+  build_there "$SERVER_IMAGE" docker/Dockerfile.server >/dev/null || exit
+  # scripts/release reads this line to find the image it publishes.
+  echo "server image: $SERVER_IMAGE"
+  client -i __rsh "bash -s -- $SERVER_IMAGE" <"$target/scripts/server/smoke.sh"
+  exit
+fi
+
+if [ "$cmd" = windows-gpu ]; then
+  need_windows_home
+  client __rsh "bash -c $(printf %q "$(declare -f windows_gpu_report); windows_gpu_report $name $(printf '%q ' "$MONGE3D_REMOTE_WINDOWS_HOME" "$@")")" || { [ $? -eq "$UNREACHABLE" ] && lost; exit 1; }
+  exit
+fi
+if [ "${MONGE3D_REMOTE_IMAGE_THERE:-}" = 1 ]; then
+  PROJECT_IMAGE="$(there_tag "$PROJECT_IMAGE" docker/Dockerfile)"
+  build_id="$(build_there "$PROJECT_IMAGE" docker/Dockerfile)" || exit
+else
+  ensure_image
+  build_id="$(local_image_id)"
+fi
+if [ "$cmd" = windows ]; then
+  # The first run builds Open CASCADE for Windows there: raise MONGE3D_REMOTE_TIMEOUT (hours).
+  # package downloads Node.js, so the job must keep the default network.
+  if [ "${MONGE3D_REMOTE_IMAGE_THERE:-}" = 1 ]; then
+    WINDOWS_IMAGE="$(there_tag "$WINDOWS_IMAGE" docker/Dockerfile.windows)"
+    win_id="$(build_there "$WINDOWS_IMAGE" docker/Dockerfile.windows)" || exit
+  else
+    ensure_image "$WINDOWS_IMAGE"
+    win_id="$(local_image_id "$WINDOWS_IMAGE")"
+  fi
+  (client --src __session "$name" "$lock_wait" "$WINDOWS_IMAGE" "$win_id" scripts/windows/build-engine.sh) || exit
+  (client --src __session "$name" "$lock_wait" "$PROJECT_IMAGE" "$build_id" scripts/windows/package) || exit
+  client __rsh "bash -c $(printf %q "$(declare -f windows_smoke); windows_smoke $name $(printf %q "${MONGE3D_REMOTE_WINDOWS_HOME:-}")")" || { [ $? -eq "$UNREACHABLE" ] && lost; exit 1; }
+  # On a slow uplink the archive and installer stay there, for `deliver`.
+  [ "${MONGE3D_REMOTE_KEEP_THERE:-}" = 1 ] && exit
+  client --src __fetch "$name" build/win/monge3d-windows-x64.zip windows
+  client --src __fetch "$name" build/win/monge3d-setup-x64.exe windows
+  exit
+fi
+if [ "$cmd" = linux ]; then
+  client --src __session "$name" "$lock_wait" "$PROJECT_IMAGE" "$build_id" \
+    bash -c 'scripts/in-container/build.sh dev && scripts/linux/package --stage-only'
+  exit
+fi
+if [ "$cmd" = desktop ]; then
+  # uid, X display, X authority, Wayland socket, groups of /dev/dri: of the session the bench account has open.
+  read -r uid xdisplay xauth wayland dri < <(client __rsh 'u=$(id -u); r=/run/user/$u
+    d=$(find /tmp/.X11-unix -maxdepth 1 -user "$u" -name "X*" 2>/dev/null | sed "s|.*/X||" | sort -n | head -1)
+    a=$(ls -t "$r"/.mutter-Xwaylandauth.* "$r"/xauth_* "$HOME/.Xauthority" 2>/dev/null | head -1)
+    w=$(ls "$r"/wayland-? 2>/dev/null | head -1)
+    g=$(stat -c %g /dev/dri/card* /dev/dri/renderD* 2>/dev/null | sort -u | paste -sd,)
+    echo "$u ${d:--} ${a:--} ${w:--} ${g:--}"')
+  [ -n "${uid:-}" ] || lost
+  [ "$xdisplay$wayland" != -- ] || die "no graphical session of the bench account there" 1
+  run=(--network none --shm-size 512m --tmpfs "/tmp/xdg:mode=0700,uid=$uid" -e XDG_RUNTIME_DIR=/tmp/xdg)
+  [ "$xdisplay" != - ] && run+=(-v /tmp/.X11-unix:/tmp/.X11-unix:ro -e "DISPLAY=:$xdisplay")
+  [ "$xauth" != - ] && run+=(-v "$xauth:/tmp/xauthority:ro" -e XAUTHORITY=/tmp/xauthority)
+  [ "$wayland" != - ] && run+=(-v "$wayland:/tmp/xdg/${wayland##*/}:ro" -e "WAYLAND_DISPLAY=${wayland##*/}" -e XDG_SESSION_TYPE=wayland)
+  if [ "$dri" != - ]; then
+    run+=(--device /dev/dri)
+    for g in ${dri//,/ }; do run+=(--group-add "$g"); done
+  fi
+  echo "remote: session uid $uid, X :$xdisplay, Wayland $wayland, /dev/dri groups $dri" >&2
+  # `desktop --open`: the shell alone, left to the person at the bench until its window is closed.
+  if [ "${1:-}" = --open ]; then
+    shift
+    MONGE3D_REMOTE_TIMEOUT="${MONGE3D_REMOTE_TIMEOUT:-43200}" MONGE3D_REMOTE_RUN_ARGS="${MONGE3D_REMOTE_RUN_ARGS:-} ${run[*]}" \
+      client --src __session "$name" "$lock_wait" "$PROJECT_IMAGE" "$build_id" \
+      build/linux/stage/monge3d --disable-dev-shm-usage "$@"
+  else
+    MONGE3D_REMOTE_RUN_ARGS="${MONGE3D_REMOTE_RUN_ARGS:-} ${run[*]}" \
+      client --src __session "$name" "$lock_wait" "$PROJECT_IMAGE" "$build_id" \
+      node packaging/desktop/smoke.mjs build/linux/stage/monge3d ".logs/captures/desktop-${bench:-env}" --display -- "$@"
+  fi
+  rc=$?
+  # A shell or an engine left behind would stay open in the session.
+  left="$(client __rsh "pgrep -u \$(id -u) -af '[s]tage/monge3d/'; docker ps -q --filter name=monge3d-remote-$name")"
+  [ -z "$left" ] || { echo "remote: still running there: $left" >&2; [ "$rc" -eq 0 ] && rc=1; }
+  exit "$rc"
+fi
+# `lint --changed`: the files this worktree changed since it left the working branch, committed or
+# not; the copy there has no history to work this out from.
+if [ "$cmd" = lint ] && [ "${1:-}" = --changed ] && [ "$#" -eq 1 ]; then
+  base="$(git -C "$target" merge-base HEAD "${MONGE3D_LINT_BASE:-atelier/modelisation}" 2>/dev/null)" \
+    || die "lint --changed: no common ancestor with ${MONGE3D_LINT_BASE:-atelier/modelisation}" 2
+  mapfile -t files < <( { git -C "$target" diff --name-only "$base"; git -C "$target" ls-files -o --exclude-standard; } | sort -u)
+  set -- --changed "${files[@]}"
+fi
+if [ "$cmd" = llm-eval ]; then
+  # Split on spaces there: no value may hold one. A key belongs in an env file on the bench, named in RUN_ARGS.
+  for v in MONGE3D_LLM_URL MONGE3D_LLM_FORMAT MONGE3D_LLM_MODEL MONGE3D_LLM_CASES MONGE3D_LLM_TIER MONGE3D_LLM_MAX_CALLS MONGE3D_LLM_FAKE MONGE3D_LLM_RUNS; do
+    case "${!v:-}" in *[[:space:]]*) die "$v holds a space" 2 ;; esac
+    MONGE3D_REMOTE_RUN_ARGS="${MONGE3D_REMOTE_RUN_ARGS:-} -e $v=${!v:-}"
+  done
+  export MONGE3D_REMOTE_RUN_ARGS="$MONGE3D_REMOTE_RUN_ARGS -e NODE_USE_ENV_PROXY=1" MONGE3D_REMOTE_FETCH=llm-eval
+  export MONGE3D_REMOTE_TIMEOUT="${MONGE3D_REMOTE_TIMEOUT:-21600}"
+fi
+[ "$cmd" = third-party-sources ] && export MONGE3D_REMOTE_FETCH=third-party-sources
+client --src __session "$name" "$lock_wait" "$PROJECT_IMAGE" "$build_id" "scripts/in-container/$cmd.sh" "$@"
+rc=$?
+# Copies of checkouts removed here since (merged worktrees) would fill the bench otherwise.
+prune_copies >/dev/null 2>&1
+exit "$rc"

@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Monge3D contributors
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Usage: scripts/shell [command...]
+# Opens a shell (or runs a command) in a throwaway toolchain container.
+set -euo pipefail
+. "$(dirname "$0")/lib.sh"
+ensure_mountpoints
+if [ "$#" -eq 0 ]; then
+  exec docker compose --project-directory "$REPO_ROOT" --profile oneshot run --rm build bash
+fi
+compose_cmd --profile oneshot run --rm -T build "$@"

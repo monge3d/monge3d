@@ -1,0 +1,123 @@
+STEP reader: find the product of a placement's representations without copying
+
+STEPConstruct_Assembly::CheckSRRReversesNAUO finds the product of each side of
+a placement through Interface_Graph::Sharings of its representation, which
+copies every sharing entity. On the assembly's side those are its N
+placements, once per placement, so the transfer of N parts grows with the
+square of N (about 4 s of 4000 parts). The sharing table is now walked in
+place, in the same order and with the same tests, and stops at the first
+product found as before. Unchanged in upstream master on 2026-11-20.
+
+--- a/src/DataExchange/TKDESTEP/STEPConstruct/STEPConstruct_Assembly.cxx
++++ b/src/DataExchange/TKDESTEP/STEPConstruct/STEPConstruct_Assembly.cxx
+@@ -18,6 +18,7 @@
+ #include <Interface_EntityIterator.hxx>
+ #include <Interface_Graph.hxx>
+ #include <Interface_InterfaceModel.hxx>
++#include <NCollection_List.hxx>
+ #include <Standard_Transient.hxx>
+ #include <StepBasic_ProductDefinition.hxx>
+ #include <STEPConstruct_Assembly.hxx>
+@@ -26,6 +27,7 @@
+ #include <StepRepr_ItemDefinedTransformation.hxx>
+ #include <StepRepr_NextAssemblyUsageOccurrence.hxx>
+ #include <StepRepr_ProductDefinitionShape.hxx>
++#include <StepRepr_PropertyDefinition.hxx>
+ #include <StepRepr_ShapeRepresentationRelationshipWithTransformation.hxx>
+ #include <StepRepr_Transformation.hxx>
+ #include <StepShape_ContextDependentShapeRepresentation.hxx>
+@@ -176,6 +178,47 @@
+ }
+ 
+ //=================================================================================================
++// The product definition of the first shape definition representation using theRep, in the order
++// of the sharing table. The table is walked in place: Interface_Graph::Sharings copies every
++// sharing entity, and the representation of an assembly is shared by each of its placements.
++
++static occ::handle<StepBasic_ProductDefinition> productOfRepresentation(
++  const Interface_Graph&                      theGraph,
++  const occ::handle<StepRepr_Representation>& theRep)
++{
++  const int aNum = theGraph.EntityNumber(theRep);
++  if (aNum == 0)
++  {
++    return nullptr;
++  }
++  const occ::handle<Standard_Type> tSDR = STANDARD_TYPE(StepShape_ShapeDefinitionRepresentation);
++  for (NCollection_List<int>::Iterator anIter(theGraph.SharingTable()->Value(aNum)); anIter.More();
++       anIter.Next())
++  {
++    const occ::handle<Standard_Transient>& enti = theGraph.Entity(anIter.Value());
++    if (enti->DynamicType() != tSDR)
++    {
++      continue;
++    }
++    occ::handle<StepShape_ShapeDefinitionRepresentation> SDR =
++      occ::down_cast<StepShape_ShapeDefinitionRepresentation>(enti);
++    if (SDR->UsedRepresentation() == theRep)
++    {
++      const occ::handle<StepRepr_PropertyDefinition> aPD = SDR->Definition().PropertyDefinition();
++      if (aPD)
++      {
++        occ::handle<StepBasic_ProductDefinition> aProduct = aPD->Definition().ProductDefinition();
++        if (!aProduct.IsNull())
++        {
++          return aProduct;
++        }
++      }
++    }
++  }
++  return nullptr;
++}
++
++//=================================================================================================
+ 
+ bool STEPConstruct_Assembly::CheckSRRReversesNAUO(
+   const Interface_Graph&                                            theGraph,
+@@ -201,44 +244,8 @@
+   }
+ 
+   // find SDRs corresponding to Rep1 and Rep2 and remember their PDs
+-  occ::handle<Standard_Type> tSDR   = STANDARD_TYPE(StepShape_ShapeDefinitionRepresentation);
+-  Interface_EntityIterator   anIter = theGraph.Sharings(rep1);
+-  for (; anIter.More() && pd1.IsNull(); anIter.Next())
+-  {
+-    const occ::handle<Standard_Transient>& enti = anIter.Value();
+-    if (enti->DynamicType() == tSDR)
+-    {
+-      occ::handle<StepShape_ShapeDefinitionRepresentation> SDR =
+-        occ::down_cast<StepShape_ShapeDefinitionRepresentation>(enti);
+-      if (SDR->UsedRepresentation() == rep1)
+-      {
+-        const occ::handle<StepRepr_PropertyDefinition> aPD = SDR->Definition().PropertyDefinition();
+-        if (aPD)
+-        {
+-          pd1 = aPD->Definition().ProductDefinition();
+-        }
+-      }
+-    }
+-  }
+-
+-  anIter = theGraph.Sharings(rep2);
+-  for (; anIter.More() && pd2.IsNull(); anIter.Next())
+-  {
+-    const occ::handle<Standard_Transient>& enti = anIter.Value();
+-    if (enti->DynamicType() == tSDR)
+-    {
+-      occ::handle<StepShape_ShapeDefinitionRepresentation> SDR =
+-        occ::down_cast<StepShape_ShapeDefinitionRepresentation>(enti);
+-      if (SDR->UsedRepresentation() == rep2)
+-      {
+-        const occ::handle<StepRepr_PropertyDefinition> aPD = SDR->Definition().PropertyDefinition();
+-        if (aPD)
+-        {
+-          pd2 = aPD->Definition().ProductDefinition();
+-        }
+-      }
+-    }
+-  }
++  pd1 = productOfRepresentation(theGraph, rep1);
++  pd2 = productOfRepresentation(theGraph, rep2);
+ 
+   // checks..
+ 

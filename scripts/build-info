@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Monge3D contributors
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Usage: scripts/build-info [<checkout>]
+# Writes <checkout>/.build-info.json, the identity a build shows: its number (the count
+# of commits up to HEAD, so the same commit gives the same number on every machine), the
+# commit, whether tracked files differ from it, the time of the build and, when
+# MONGE3D_VERSION (YYYY.WW or YYYY.WW.N, decision 640) is set, the release version. Runs on the
+# host, where git sees the worktree; the containers only read the file, which is how the
+# version reaches the builds that see no environment of the host, such as the server image.
+set -euo pipefail
+dir="$(git -C "${1:-.}" rev-parse --show-toplevel)"
+number="$(git -C "$dir" rev-list --count HEAD)"
+commit="$(git -C "$dir" rev-parse --short=7 HEAD)"
+dirty=false
+[ -z "$(git -C "$dir" status --porcelain --untracked-files=no)" ] || dirty=true
+date="$(TZ=Europe/Paris date '+%Y-%m-%d %H:%M')"
+version=""
+if [ -n "${MONGE3D_VERSION:-}" ]; then
+  [[ "$MONGE3D_VERSION" =~ ^[0-9]{4}\.(0[1-9]|[1-4][0-9]|5[0-3])(\.[1-9][0-9]*)?$ ]] \
+    || { echo "error: MONGE3D_VERSION=$MONGE3D_VERSION is neither YYYY.WW nor YYYY.WW.N" >&2; exit 2; }
+  version=", \"version\": \"$MONGE3D_VERSION\""
+fi
+printf '{"number": %s, "commit": "%s", "dirty": %s, "date": "%s"%s}\n' "$number" "$commit" "$dirty" "$date" "$version" \
+  > "$dir/.build-info.json.new"
+mv -f "$dir/.build-info.json.new" "$dir/.build-info.json"
+cat "$dir/.build-info.json"

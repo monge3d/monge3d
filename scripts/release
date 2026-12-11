@@ -1,0 +1,361 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Monge3D contributors
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Usage: scripts/release [--rehearse [--skip-tests]] [--force-history] [--version <YYYY.WW[.N]>]
+# Makes and publishes the weekly release of the integration branch (decision 640):
+#   1. version YYYY.WW of this ISO week in Europe/Paris, YYYY.WW.N when the forge already holds a
+#      tag of that week; the checkout must be clean and at the tip of the integration branch;
+#   2. the full test suite on a bench (scripts/bench test): no green, no release;
+#   3. the .deb (scripts/bench deb, checked on four systems), the Windows installer and the server
+#      image (scripts/remote --bench local windows|server: both must end on this machine), the
+#      website (site/build.py);
+#   4. publishes: the cleaned public history (scripts/public-copy: one first commit from the public
+#      root of its rules, then the integration branch's first-parent line) pushed fast-forward to the
+#      forge's main, tag v<version>, the forge release with the installer, the .deb and SHA256SUMS,
+#      the .deb in the forge's apt repository, the image in its container registry, the website on
+#      the home server.
+# --rehearse stops after step 3 and says what step 4 would do; --skip-tests is accepted only with
+# it. --force-history lets a cleaned main that is no descendant of the forge's replace it: needed
+# once when the public root is set or moved.
+# --version resumes a release whose publishing stopped half way: the steps already done are
+# recognised and kept.
+# Everything goes to .logs/release/<version>/, with the artifacts and the summary.
+# Settings: MONGE3D_RELEASE_BRANCH (default atelier/modelisation); MONGE3D_RELEASE_SITE_HOST, the ssh
+# host that serves the website, from the environment or ~/.config/monge3d/release.env; the token of the forge's robot
+# account, read from ~/.config/monge3d/secrets/forge-release-token, never shown, never on a
+# command line, never in a log.
+set -uo pipefail
+. "$(dirname "$0")/lib.sh"
+
+FORGE_HOST=git.monge3d.org
+FORGE="https://$FORGE_HOST"
+OWNER=monge3d
+REPO=monge3d
+ROBOT=monge3d-release
+GIT_URL="$FORGE/$OWNER/$REPO.git"
+API="$FORGE/api/v1/repos/$OWNER/$REPO"
+DEB_UPLOAD="$FORGE/api/packages/$OWNER/debian/pool/stable/main/upload"
+IMAGE="$FORGE_HOST/$OWNER/$REPO"
+[ -r "$HOME/.config/monge3d/release.env" ] && . "$HOME/.config/monge3d/release.env"
+SITE_HOST="${MONGE3D_RELEASE_SITE_HOST:-}"
+SITE_DEST="$SITE_HOST:.config/swag/config/www/monge3d/"
+TOKEN_FILE="$HOME/.config/monge3d/secrets/forge-release-token"
+BRANCH="${MONGE3D_RELEASE_BRANCH:-atelier/modelisation}"
+VERSION_RE='^[0-9]{4}\.(0[1-9]|[1-4][0-9]|5[0-3])(\.[1-9][0-9]*)?$'
+
+rehearse=0 skip_tests=0 force_history=0 forced_version=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --rehearse) rehearse=1 ;;
+    --skip-tests) skip_tests=1 ;;
+    --force-history) force_history=1 ;;
+    --version) forced_version="${2:-}"; shift ;;
+    *) die "usage: scripts/release [--rehearse [--skip-tests]] [--force-history] [--version <YYYY.WW[.N]>]" 2 ;;
+  esac
+  shift
+done
+[ "$skip_tests" = 0 ] || [ "$rehearse" = 1 ] || die "--skip-tests is for a rehearsal only: no green, no release" 2
+[ -z "$forced_version" ] || [[ "$forced_version" =~ $VERSION_RE ]] || die "--version $forced_version is neither YYYY.WW nor YYYY.WW.N" 2
+
+checkout="$REPO_ROOT"
+cd "$checkout" || exit 1
+command -v python3 >/dev/null || die "python3 is needed"
+
+# --- Credentials. The token lives in this shell's memory only: curl reads it from a process
+# substitution (a builtin printf, so never in ps), git from a helper that reads the file itself.
+token=""
+[ -r "$TOKEN_FILE" ] && token="$(<"$TOKEN_FILE")"
+forge_curl() { curl -sS --connect-timeout 20 -K <(printf 'user = "%s:%s"\n' "$ROBOT" "$token") "$@"; }
+forge_git() {
+  # shellcheck disable=SC2016
+  git -c credential.helper= \
+    -c credential.helper='!f() { [ "$1" = get ] || exit 0; echo username='"$ROBOT"'; printf "password=%s\n" "$(cat "$HOME/.config/monge3d/secrets/forge-release-token")"; }; f' \
+    "$@"
+}
+json() { python3 -I -c "import json, sys; d = json.load(sys.stdin); print($1)"; }
+
+# --- 1. Version and checkout.
+problems=()
+[ -n "$token" ] || problems+=("no readable token in $TOKEN_FILE")
+[ -z "$(git status --porcelain)" ] || die "the checkout $checkout has changes or untracked files: a release is of a commit"
+commit="$(git rev-parse HEAD)"
+branch_commit="$(git rev-parse --verify -q "$BRANCH^{commit}")" || die "no branch $BRANCH"
+[ "$commit" = "$branch_commit" ] || problems+=("HEAD $(git rev-parse --short HEAD) is not the tip of $BRANCH ($(git rev-parse --short "$BRANCH"))")
+[ -x "$checkout/scripts/public-copy" ] || problems+=("no scripts/public-copy in this checkout: the cleaned history cannot be made")
+forge_tags=""
+if [ -n "$token" ]; then
+  if forge_tags="$(forge_git ls-remote --tags --refs "$GIT_URL" 'refs/tags/v*' 2>&1)"; then
+    forge_tags="$(printf '%s\n' "$forge_tags" | sed -n 's|.*refs/tags/v||p')"
+  else
+    problems+=("the forge's tags could not be listed: ${forge_tags##*$'\n'}"); forge_tags=""
+  fi
+fi
+if [ -z "$SITE_HOST" ]; then
+  problems+=("no MONGE3D_RELEASE_SITE_HOST: the website cannot be copied")
+elif ! ssh -o BatchMode=yes -o ConnectTimeout=15 "$SITE_HOST" true </dev/null 2>/dev/null; then
+  problems+=("$SITE_HOST does not answer over ssh: the website cannot be copied")
+fi
+
+week="$(TZ=Europe/Paris date +%G.%V)"
+if [ -n "$forced_version" ]; then
+  version="$forced_version"
+elif ! printf '%s\n' "$forge_tags" | grep -qE "^${week//./\\.}(\.[0-9]+)?$"; then
+  version="$week"
+else
+  n="$(printf '%s\n' "$forge_tags" | sed -n -E "s/^${week//./\\.}\.([0-9]+)$/\1/p" | sort -n | tail -n 1)"
+  version="$week.$(( ${n:-0} + 1 ))"
+fi
+previous="$(printf '%s\n' "$forge_tags" | grep -E "$VERSION_RE" | grep -vxF "$version" | sort -V | tail -n 1)"
+
+out="$checkout/.logs/release/$version"
+mkdir -p "$out"
+log="$out/release.log"
+exec > >(tee -a "$log") 2>&1
+step() { printf '\n== %s (%s)\n' "$1" "$(TZ=Europe/Paris date '+%F %T')"; }
+same_commit() {
+  [ -z "$(git status --porcelain)" ] && [ "$(git rev-parse HEAD)" = "$commit" ] \
+    || die "the checkout changed during the release: start again"
+}
+echo "release: Monge3D $version from $BRANCH at $(git rev-parse --short=12 "$commit")$([ "$rehearse" = 1 ] && echo ', rehearsal')"
+echo "release: previous release ${previous:-none}; log in $log"
+if [ "${#problems[@]}" -gt 0 ]; then
+  for p in "${problems[@]}"; do echo "release: $p" >&2; done
+  [ "$rehearse" = 1 ] || die "publishing needs all of the above"
+  echo "release: a rehearsal goes on all the same" >&2
+fi
+export MONGE3D_VERSION="$version"
+
+# --- 2. Tests.
+if [ "$skip_tests" = 1 ]; then
+  tests="skipped (rehearsal)"
+else
+  step "tests, engine and interface, on a bench"
+  scripts/bench -C "$checkout" test >"$out/tests.log" 2>&1
+  rc=$?
+  tail -n 25 "$out/tests.log"
+  case "$rc" in
+    0) tests="green" ;;
+    3) die "a test suite ran no test (exit 3): no release (decision 640)" 3 ;;
+    *) die "the test suite is not green (exit $rc): no release (decision 640); see $out/tests.log" 1 ;;
+  esac
+fi
+
+# --- 3. Builds.
+deb_name="monge3d_${version}-1_amd64.deb"
+setup_name="monge3d-${version}-setup-x64.exe"
+
+step "Linux package, built on a bench and checked on four systems"
+same_commit
+rm -rf "$checkout/.logs/debian12"
+scripts/bench -C "$checkout" deb >"$out/deb.log" 2>&1
+rc=$?
+sed -n '/^== package checks/,$p' "$out/deb.log"
+[ "$rc" = 0 ] || die "the Linux package failed (exit $rc): see $out/deb.log"
+grep -q '^skipped ' "$out/deb.log" && die "a system was not checked: see $out/deb.log"
+[ -f "$checkout/.logs/debian12/$deb_name" ] || die "no .logs/debian12/$deb_name after the build"
+cp "$checkout/.logs/debian12/$deb_name" "$out/$deb_name"
+
+step "Windows installer, built on this machine"
+same_commit
+rm -f "$checkout/.logs/windows/monge3d-setup-x64.exe"
+scripts/remote --bench local -C "$checkout" windows >"$out/windows.log" 2>&1
+rc=$?
+tail -n 5 "$out/windows.log"
+[ "$rc" = 0 ] || die "the Windows build failed (exit $rc): see $out/windows.log"
+[ -f "$checkout/.logs/windows/monge3d-setup-x64.exe" ] || die "no installer came back from the Windows build"
+cp "$checkout/.logs/windows/monge3d-setup-x64.exe" "$out/$setup_name"
+
+step "server image, built and checked on this machine"
+same_commit
+scripts/remote --bench local -C "$checkout" server >"$out/server.log" 2>&1
+rc=$?
+tail -n 8 "$out/server.log"
+[ "$rc" = 0 ] || die "the server image failed (exit $rc): see $out/server.log"
+built_image="$(sed -n 's/^server image: //p' "$out/server.log" | tail -n 1)"
+[ -n "$built_image" ] && docker image inspect "$built_image" >/dev/null 2>&1 \
+  || die "the server image is not on this machine: see $out/server.log"
+image_id="$(docker image inspect -f '{{.Id}}' "$built_image")"
+image_size="$(docker image inspect -f '{{.Size}}' "$built_image" | awk '{ printf "%.0f MB", $1 / 1e6 }')"
+# The version reaches the image through .build-info.json and the interface vite built from it; the
+# minifier writes string constants between backquotes.
+docker run --rm --network none --entrypoint grep "$built_image" -rqE "[\"'\`]${version//./\\.}[\"'\`]" /opt/monge3d/ui/assets \
+  || die "the interface of the server image does not carry version $version"
+
+step "website"
+python3 -I site/build.py >"$out/site.log" 2>&1 || { tail -n 20 "$out/site.log"; die "site/build.py failed"; }
+tail -n 2 "$out/site.log"
+
+step "third-party sources"
+sources_path="$("$REPO_ROOT/scripts/third-party-sources" "$out" | tail -n 1)" || die "scripts/third-party-sources failed"
+[ -f "$sources_path" ] || die "scripts/third-party-sources gave no archive"
+sources_name="${sources_path##*/}"
+
+(cd "$out" && sha256sum "$deb_name" "$setup_name" "$sources_name" >SHA256SUMS)
+
+# --- Release notes: install instructions, and the changes since the previous release, read on the
+# cleaned history once it exists.
+notes="$out/notes.md"
+write_notes() {
+  local changes="$1"
+  {
+    printf 'Monge3D %s, released on %s.\n\n' "$version" "$(TZ=Europe/Paris date +%F)"
+    printf '## Changes\n\n%s\n\n' "$changes"
+    cat <<EOF
+## Install
+
+- **Windows 10 and 11 (x64):** run \`$setup_name\`. It is not signed yet, so Windows warns before it installs.
+- **Debian 12 and 13, Ubuntu 24.04 and later:** add the apt repository once, then Monge3D updates with the system:
+
+  \`\`\`
+  sudo curl $FORGE/api/packages/$OWNER/debian/repository.key -o /etc/apt/keyrings/monge3d.asc
+  echo "deb [signed-by=/etc/apt/keyrings/monge3d.asc] $FORGE/api/packages/$OWNER/debian stable main" | sudo tee /etc/apt/sources.list.d/monge3d.list
+  sudo apt update && sudo apt install monge3d
+  \`\`\`
+
+  or install \`$deb_name\` from this page with \`sudo apt install ./$deb_name\`.
+- **Server image:** \`docker pull $IMAGE:$version\`, then follow docs/SELF-HOSTING.md.
+
+\`SHA256SUMS\` lists the checksums of the files.
+\`$sources_name\` holds the sources of the third-party components the packages carry.
+EOF
+  } >"$notes"
+}
+
+say_size() { du -h "$1" | cut -f1; }
+summary() {
+  {
+    printf '\nMonge3D %s, commit %s of %s\n' "$version" "$(git rev-parse --short=12 "$commit")" "$BRANCH"
+    printf 'tests:     %s\n' "$tests"
+    for f in "$deb_name" "$setup_name"; do
+      printf '%-10s %s, %s, sha256 %s\n' "artifact:" "$f" "$(say_size "$out/$f")" "$(sha256sum <"$out/$f" | cut -c1-64)"
+    done
+    printf 'image:     %s (%s, %s)\n' "$built_image" "${image_id:7:12}" "$image_size"
+    printf 'website:   site/_out built\n'
+    printf '%s\n' "${published[@]}"
+  } | tee "$out/summary.txt"
+}
+
+published=()
+if [ "$rehearse" = 1 ]; then
+  write_notes "(listed from the cleaned history when published)"
+  published=(
+    "rehearsal: nothing was published. A release would:"
+    "  - make the cleaned history with scripts/public-copy and push its main to $GIT_URL (fast-forward only)"
+    "  - tag v$version on it and push the tag"
+    "  - create the forge release \"Monge3D $version\" with $setup_name, $deb_name, $sources_name and SHA256SUMS, notes in $notes"
+    "  - upload $deb_name to $DEB_UPLOAD"
+    "  - push $built_image as $IMAGE:$version and $IMAGE:latest"
+    "  - copy site/_out/ to $SITE_DEST"
+  )
+  [ "${#problems[@]}" -eq 0 ] || published+=("  and would refuse today: ${problems[*]}")
+  summary
+  exit 0
+fi
+
+# --- 4. Publish.
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+
+step "cleaned history"
+[ "$(git rev-parse --verify -q "$BRANCH^{commit}")" = "$commit" ] \
+  || die "$BRANCH moved during the release: the cleaned history would not be what was built and tested"
+bare="$work/public.git"
+"$checkout/scripts/public-copy" "$bare" >"$out/public-copy.log" 2>&1 || { tail -n 20 "$out/public-copy.log"; die "scripts/public-copy failed"; }
+head="$(git -C "$bare" rev-parse --verify -q 'refs/heads/main^{commit}')" || die "the cleaned copy has no main"
+forge_git -C "$bare" fetch -q "$GIT_URL" '+refs/heads/*:refs/forge/heads/*' '+refs/tags/*:refs/forge/tags/*' \
+  || die "could not fetch the forge's history"
+forge_main="$(git -C "$bare" rev-parse --verify -q 'refs/forge/heads/main^{commit}')"
+lease=()
+if [ -n "$forge_main" ] && ! git -C "$bare" merge-base --is-ancestor "$forge_main" "$head"; then
+  [ "$force_history" = 1 ] || die "the cleaned main does not descend from the forge's main: --force-history replaces it"
+  lease=("--force-with-lease=refs/heads/main:$forge_main")
+  echo "release: replacing the forge's main ($forge_main), --force-history"
+fi
+
+changes="The first release."
+if [ -n "$previous" ]; then
+  prev_commit="$(git -C "$bare" rev-parse --verify -q "refs/forge/tags/v$previous^{commit}")"
+  if [ -n "$prev_commit" ] && git -C "$bare" merge-base --is-ancestor "$prev_commit" "$head"; then
+    # The cleaned history has no merge commits left: the merges are the commits that say so.
+    changes="$(git -C "$bare" log --first-parent --grep='^Merge ' --format=%s "$prev_commit..$head" \
+      | sed -E 's/^Merge (the )?//; s/ into the integration( branch)?$//; s/^(.)/- \u\1/' | head -n 60)"
+    [ -n "$changes" ] || changes="$(git -C "$bare" log --first-parent --format='- %s' "$prev_commit..$head" | head -n 60)"
+    [ -n "$changes" ] || changes="No change since $previous."
+  else
+    changes="The history was rewritten since $previous: no list of changes."
+  fi
+fi
+write_notes "$changes"
+
+step "push to the forge"
+forge_git -C "$bare" push "${lease[@]}" "$GIT_URL" "$head:refs/heads/main" || die "the push of main failed"
+published+=("pushed:    main $(git -C "$bare" rev-parse --short=12 "$head") to $GIT_URL")
+tag_commit="$(git -C "$bare" rev-parse --verify -q "refs/forge/tags/v$version^{commit}")"
+if [ -z "$tag_commit" ]; then
+  git -C "$bare" -c user.name="Monge3D release" -c user.email=contact@monge3d.org \
+    tag -a "v$version" -m "Monge3D $version" "$head" || die "could not tag v$version"
+  forge_git -C "$bare" push "$GIT_URL" "refs/tags/v$version" || die "the push of tag v$version failed"
+elif [ "$tag_commit" != "$head" ]; then
+  die "the forge's tag v$version names $tag_commit, not the cleaned main $head"
+fi
+published+=("tagged:    v$version")
+
+step "forge release"
+code="$(forge_curl -o "$work/release.json" -w '%{http_code}' "$API/releases/tags/v$version")"
+if [ "$code" = 404 ]; then
+  python3 -I -c 'import json, sys; print(json.dumps({"tag_name": "v" + sys.argv[1], "name": "Monge3D " + sys.argv[1], "body": open(sys.argv[2]).read(), "draft": False, "prerelease": False}))' \
+    "$version" "$notes" >"$work/create.json"
+  # The forge takes in a first push in the background, and refuses a release of an empty
+  # repository until it has.
+  for wait in 0 5 10 20 30 60; do
+    sleep "$wait"
+    code="$(forge_curl -o "$work/release.json" -w '%{http_code}' -H 'Content-Type: application/json' \
+      --data-binary "@$work/create.json" "$API/releases")"
+    [ "$code" = 422 ] && grep -q 'repo is empty' "$work/release.json" || break
+  done
+  [ "$code" = 201 ] || { cat "$work/release.json"; die "the release could not be created (HTTP $code)"; }
+elif [ "$code" != 200 ]; then
+  cat "$work/release.json"; die "the release could not be read (HTTP $code)"
+fi
+release_id="$(json 'd["id"]' <"$work/release.json")"
+release_url="$(json 'd["html_url"]' <"$work/release.json")"
+have="$(json '"\n".join(a["name"] for a in d.get("assets") or [])' <"$work/release.json")"
+for f in "$setup_name" "$deb_name" "$sources_name" SHA256SUMS; do
+  if printf '%s\n' "$have" | grep -qxF "$f"; then echo "release: $f is already attached"; continue; fi
+  echo "release: attaching $f ($(say_size "$out/$f"))"
+  code="$(forge_curl -o "$work/asset.json" -w '%{http_code}' -F "attachment=@$out/$f" \
+    "$API/releases/$release_id/assets?name=$f")"
+  [ "$code" = 201 ] || { cat "$work/asset.json"; die "could not attach $f (HTTP $code)"; }
+done
+published+=("release:   $release_url")
+
+step "apt repository"
+code="$(forge_curl -o "$work/deb.txt" -w '%{http_code}' --upload-file "$out/$deb_name" "$DEB_UPLOAD")"
+case "$code" in
+  201) published+=("apt:       $deb_name in $OWNER/debian stable main") ;;
+  409) published+=("apt:       $deb_name was already in $OWNER/debian stable main") ;;
+  *) cat "$work/deb.txt"; die "the upload to the apt repository failed (HTTP $code)" ;;
+esac
+
+step "container registry"
+# Pushed from the host that serves the website: Docker's daemon here may have no way out through
+# a proxy that curl and git use. The login lives in a configuration made for this push and removed
+# after it; the token goes over ssh's standard input only.
+docker save "$built_image" | ssh -o BatchMode=yes "$SITE_HOST" docker load >/dev/null \
+  || die "could not copy the image to $SITE_HOST"
+printf '%s' "$token" | ssh -o BatchMode=yes "$SITE_HOST" bash -c "'
+  set -e; d=\$(mktemp -d); trap \"rm -rf \$d\" EXIT
+  docker --config \$d login $FORGE_HOST -u $ROBOT --password-stdin >/dev/null 2>&1
+  docker tag $built_image $IMAGE:$version; docker tag $built_image $IMAGE:latest
+  docker --config \$d push -q $IMAGE:$version; docker --config \$d push -q $IMAGE:latest
+  docker --config \$d logout $FORGE_HOST >/dev/null 2>&1
+  docker rmi -f $IMAGE:$version $IMAGE:latest $built_image >/dev/null'" \
+  || die "the image push from $SITE_HOST failed"
+published+=("image:     $IMAGE:$version and :latest")
+
+step "website"
+rsync -a --delete site/_out/ "$SITE_DEST" || die "the website copy failed"
+published+=("website:   copied to $SITE_DEST")
+
+summary

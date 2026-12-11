@@ -1,0 +1,23 @@
+#!/usr/bin/env perl
+# SPDX-FileCopyrightText: 2026 Monge3D contributors
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Usage: makerls <rules.rls> <rules.cpp> <name>
+# Netgen's generator of its meshing rules (rules/makerlsfile.cpp), in Perl: Netgen builds it as a
+# program of the target, which a cross build cannot run, and calls it by name from the PATH that
+# scripts/windows/build-engine.sh gives. Each line becomes a C string ending in a newline.
+use strict;
+use warnings;
+@ARGV == 3 or die "usage: makerls <rules.rls> <rules.cpp> <name>\n";
+my ($in, $out, $name) = @ARGV;
+open(my $src, '<', $in) or die "$in: $!\n";
+open(my $dst, '>', $out) or die "$out: $!\n";
+print $dst "namespace netgen\n{\nconst char * ${name}[] = {\n";
+while (my $line = <$src>) {
+  chomp $line;
+  $line =~ s/\\/\\\\/g;
+  $line =~ s/"/\\"/g;
+  print $dst "\"$line\\n\",\n";
+}
+print $dst "0};\n}\n";
+close($dst) or die "$out: $!\n";

@@ -1,0 +1,27 @@
+{
+ "file": "nist/nist_stc_10_asme1_ap242-e2",
+ "seed": 1,
+ "engine": "0.0.1",
+ "failure": {
+  "status": "exception",
+  "message": "the geometry kernel failed on this operation (moving the faces: SIGSEGV 'segmentation violation' detected. Address 30.); it was refused and nothing was changed"
+ },
+ "original": 1,
+ "chain": [
+  {
+   "label": "offsetRegion - on cylinder hole",
+   "type": "offsetRegion",
+   "params": {
+    "faces": [
+     "imported:1#73"
+    ],
+    "distance": -0.5
+   },
+   "expected": -599.77263,
+   "planar": false,
+   "area": 1199.545259,
+   "face": "imported:1#73",
+   "body": "1"
+  }
+ ]
+}

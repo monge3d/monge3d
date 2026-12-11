@@ -1,0 +1,13 @@
+# SPDX-FileCopyrightText: 2026 Monge3D contributors
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# The Debian 12 source packages of the libraries the .deb carries (decision 641), at the versions
+# scripts/linux/package --debian12 finds installed: it refuses a build where they differ.
+# scripts/in-container/third-party-sources.sh fetches each .dsc from the Debian pool, or from
+# snapshot.debian.org by its SHA-1, checks it against the SHA-256 here, then each file it lists
+# against its own Checksums-Sha256. Not in scripts/windows/deps.lock: every image copies that file
+# in its first stage, and a change there rebuilds Open CASCADE.
+# source version dsc-sha256 dsc-sha1 pool-path
+solvespace  3.1+ds1-3        caa71be567ab4dc07c50e21d12bc118793db77296c517e84b427dd18562bd514 0af40301afafdb4db8b5deb293596a6105166d69 pool/main/s/solvespace/solvespace_3.1+ds1-3.dsc
+suitesparse 1:5.12.0+dfsg-2  8ff049d38f3de1bd2e8a3820281d96d6d1aa75495eb6e1c6237ec8085967c5aa c9ce7f5a678387c063aa74c3aab88b694ebcf10f pool/main/s/suitesparse/suitesparse_5.12.0+dfsg-2.dsc
+metis       5.1.0.dfsg-7     8e758699105ee47615b98553749c0f013e2d5703edaea8452cda58262a1ceae7 a15fa6065b26707afae60aba4463211150e7c21d pool/main/m/metis/metis_5.1.0.dfsg-7.dsc

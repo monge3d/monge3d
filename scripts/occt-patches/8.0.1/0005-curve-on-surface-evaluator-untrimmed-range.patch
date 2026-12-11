@@ -1,0 +1,26 @@
+GeomLib: trim the curve on surface at the first evaluation whatever its range
+
+GeomLib::BuildCurve3d builds its evaluator with the range of the curve on
+surface widened by one, so that the first call of Evaluate, which asks for the
+range itself, differs and trims the curve. When the range is past 2^53 (an
+edge the offset extended to a near infinite line), the widening is lost, the
+first call trims nothing and Evaluate dereferences a null curve (read at 0).
+Hit by BRepOffset_MakeOffset, in BRepOffset_Inter2d::ConnexIntByInt through
+BRepLib::BuildCurve3d, on abc 00009952, 00008270, 00001187 and 00000947 when a
+planar face is moved: the offset now fails or succeeds instead of faulting.
+Still present in 8.0.1.
+
+--- a/src/ModelingData/TKGeomBase/GeomLib/GeomLib.cxx
++++ b/src/ModelingData/TKGeomBase/GeomLib/GeomLib.cxx
+@@ -1007,8 +1007,9 @@
+ {
+   gp_Pnt Point;
+
+-  // Handle left / right positioning
+-  if ((DebutFin[0] != FirstParam) || (DebutFin[1] != LastParam))
++  // Handle left / right positioning. The range given to the constructor is widened by one so
++  // that the first call trims; past 2^53 the widening is lost and nothing would be trimmed.
++  if (TrimCurve.IsNull() || (DebutFin[0] != FirstParam) || (DebutFin[1] != LastParam))
+   {
+     TrimCurve  = CurveOnSurface.Trim(DebutFin[0], DebutFin[1], Precision::PConfusion());
+     FirstParam = DebutFin[0];

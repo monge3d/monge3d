@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Monge3D contributors
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Usage: scripts/capture [--pinned] <scenario> | --all [--jobs N]
+# Drives the interface in a headless browser through ui/dev/scenarios/<scenario>.js
+# and saves screenshots under .logs/captures/<scenario>/.
+set -euo pipefail
+. "$(dirname "$0")/lib.sh"
+run_build scripts/in-container/capture.sh "$@"

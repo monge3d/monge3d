@@ -1,0 +1,27 @@
+{
+ "file": "generated/free-loft.step",
+ "seed": 1,
+ "engine": "0.0.1",
+ "failure": {
+  "status": "volume",
+  "message": "volume changed by 0.3576 of the first-order change"
+ },
+ "original": 1,
+ "chain": [
+  {
+   "label": "offsetRegion -1 on plane",
+   "type": "offsetRegion",
+   "params": {
+    "faces": [
+     "imported:1#3"
+    ],
+    "distance": -1
+   },
+   "expected": -314.15927,
+   "planar": true,
+   "area": 314.1592654,
+   "face": "imported:1#3",
+   "body": "1"
+  }
+ ]
+}

@@ -1,0 +1,9 @@
+# SPDX-FileCopyrightText: 2026 Monge3D contributors
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Client side of scripts/remote: ssh, rsync and zstd, run as the host user
+# (OpenSSH refuses a uid without a passwd entry).
+FROM alpine:3.20
+RUN apk add --no-cache openssh-client rsync bash zstd \
+    && adduser -D -u 1000 -h /home/runner runner
+USER 1000:1000

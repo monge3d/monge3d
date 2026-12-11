@@ -1,0 +1,89 @@
+{
+ "file": "generated/thin-shell-0.5.step",
+ "seed": 1,
+ "engine": "0.0.1",
+ "failure": {
+  "status": "volume",
+  "message": "volume changed by 0.1897 of the first-order change"
+ },
+ "original": 5,
+ "chain": [
+  {
+   "label": "moveFace rotate 2 deg on plane",
+   "type": "moveFace",
+   "params": {
+    "faces": [
+     "imported:1#14"
+    ],
+    "motion": {
+     "type": "angle",
+     "axis": {
+      "type": "vector",
+      "point": [
+       92,
+       0.5,
+       0.5
+      ],
+      "direction": [
+       1,
+       0,
+       0
+      ]
+     },
+     "angle": 2
+    }
+   },
+   "expected": 10721.452,
+   "planar": false,
+   "area": 7772.714587,
+   "face": "imported:1#14",
+   "body": "1"
+  },
+  {
+   "label": "moveFace -1 on plane",
+   "type": "moveFace",
+   "params": {
+    "faces": [
+     "imported:1#14"
+    ],
+    "motion": {
+     "type": "distance",
+     "direction": [
+      0,
+      -0.0348994950722,
+      0.999390827076
+     ],
+     "distance": -1
+    }
+   },
+   "expected": -7777.4524,
+   "planar": true,
+   "area": 7777.452401,
+   "face": "imported:1#14",
+   "body": "1"
+  },
+  {
+   "label": "moveFace -3 on plane",
+   "type": "moveFace",
+   "params": {
+    "faces": [
+     "imported:1#1"
+    ],
+    "motion": {
+     "type": "distance",
+     "direction": [
+      -1,
+      0,
+      0
+     ],
+     "distance": -3
+    }
+   },
+   "expected": -9045,
+   "planar": true,
+   "area": 3015,
+   "face": "imported:1#1",
+   "body": "1"
+  }
+ ]
+}

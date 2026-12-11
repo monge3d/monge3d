@@ -1,0 +1,16 @@
+# SPDX-FileCopyrightText: 2026 Monge3D contributors
+# SPDX-License-Identifier: AGPL-3.0-or-later
+Checks: >
+  -*,
+  bugprone-*,
+  -bugprone-easily-swappable-parameters,
+  -bugprone-chained-comparison,
+  clang-analyzer-*,
+  performance-*,
+  -performance-enum-size,
+  modernize-*,
+  -modernize-use-trailing-return-type,
+  -modernize-use-nodiscard,
+  readability-redundant-smartptr-get
+WarningsAsErrors: '*'
+HeaderFilterRegex: '/work/engine/.*'

@@ -1,0 +1,25 @@
+Check: stop the solid check once a second growth is found
+
+BRepCheck_Solid::Minimum breaks out of the loop that initialises the tool
+solids when it finds a second growth, then runs IsOut on tool solids it did
+not initialise (null classifier, read at 0x30). The status is already
+EnclosedRegion, so return there. Hit when BRepOffset_MakeOffset checks its
+result in MakeSolid, on nist_stc_10 ap242-e2 and nist_ctc_04 ap203: the
+offset now returns an invalid shape instead of faulting. Still present in
+8.0.1 and in upstream master on 2026-11-17.
+
+--- a/src/ModelingAlgorithms/TKTopAlgo/BRepCheck/BRepCheck_Solid.cxx
++++ b/src/ModelingAlgorithms/TKTopAlgo/BRepCheck/BRepCheck_Solid.cxx
+@@ -299,9 +299,10 @@
+       ++aNbVTS1;
+       if (aNbVTS1 > 1)
+       {
+-        // Too many growths
++        // Too many growths. The tool solids after this one are not
++        // initialised, so the containment check below cannot run on them.
+         BRepCheck::Add(aLST, BRepCheck_EnclosedRegion);
+-        break;
++        return;
+       }
+     }
+   }

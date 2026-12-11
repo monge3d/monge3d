@@ -1,0 +1,43 @@
+# SPDX-FileCopyrightText: 2026 Monge3D contributors
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Pinned downloads of the Windows build, and of the Open CASCADE and Netgen every build ships
+# (scripts/in-container/occt.sh and netgen.sh bake them into the Linux images). Each tool owns one
+# section and reads only its own keys.
+
+# --- section: engine sources (scripts/windows/fetch-deps.sh) ---
+# Sources of the Windows test build, pinned. One line each:
+# name version file sha256 url
+# OCCT 8.0.1 for every build, Linux included (decision 488); libslvs and nlohmann/json follow what
+# Ubuntu 24.04 ships for the Linux build: SolveSpace 3.1, 3.11.3. Eigen and mimalloc are the
+# libraries SolveSpace 3.1 compiles libslvs with (git submodules upstream, absent
+# from its tag archive).
+occt      8.0.1  occt-8.0.1.tar.gz       0d6913eae4bcc09a3653ceced6dda1aec11c35a1513d4c06762c9b002092c68a  https://github.com/Open-Cascade-SAS/OCCT/archive/refs/tags/V8_0_1.tar.gz
+solvespace 3.1   solvespace-3.1.tar.gz   ab4b3a5fecb1800f8eab82a92138a70227e869d2066ee881441b1e13035786dc  https://github.com/solvespace/solvespace/archive/refs/tags/v3.1.tar.gz
+eigen     3.4.0  eigen-3.4.0.tar.gz      8586084f71f9bde545ee7fa6d00288b264a2b7ac3607b974e54d13e7162c1c72  https://gitlab.com/libeigen/eigen/-/archive/3.4.0/eigen-3.4.0.tar.gz
+mimalloc  2.0.9  mimalloc-2.0.9.tar.gz   4a29edae32a914a706715e2ac8e7e4109e25353212edeed0888f4e3e15db5850  https://github.com/microsoft/mimalloc/archive/refs/tags/v2.0.9.tar.gz
+json      3.11.3 json-3.11.3.tar.xz      d6c65aca6b1ed68e7a182f4757257b107ae403032760ed6ef121c9d55e81757d  https://github.com/nlohmann/json/releases/download/v3.11.3/json.tar.xz
+# The simulation (decision 238), Netgen 6.2.2608 for the mesher, in every build (it links the merged
+# toolkits of Open CASCADE 7.8 and later); the versions of Ubuntu 24.04 for the rest: zlib,
+# which Netgen reads and writes compressed files with; AMGCL 1.4.3 and Eigen (above) as headers;
+# SuiteSparse 7.6.1 for CHOLMOD and its orderings; OpenBLAS 0.3.26, the BLAS and LAPACK CHOLMOD
+# factors with, its LAPACK compiled from the C translation it ships (no Fortran).
+zlib      1.3.1  zlib-1.3.1.tar.xz       38ef96b8dfe510d42707d9c781877914792541133e1870841463bfa73f883e32  https://github.com/madler/zlib/releases/download/v1.3.1/zlib-1.3.1.tar.xz
+netgen    6.2.2608 netgen-6.2.2608.tar.gz 64b49bc7407db9a22e61b9f5c9bddf01875df3f0c7c306e77110ba00b2f30813  https://github.com/NGSolve/netgen/archive/refs/tags/v6.2.2608.tar.gz
+amgcl     1.4.3  amgcl-1.4.3.tar.gz      e920d5767814ce697d707d1f359a16c9b9eb79eba28fe19e14c18c2a505fe0ad  https://github.com/ddemidov/amgcl/archive/refs/tags/1.4.3.tar.gz
+suitesparse 7.6.1 suitesparse-7.6.1.tar.gz ab1992802723b09aca3cbb0f4dc9b2415a781b9ad984ed934c7d8a0dcc31bc42  https://github.com/DrTimothyAldenDavis/SuiteSparse/archive/refs/tags/v7.6.1.tar.gz
+openblas  0.3.26 openblas-0.3.26.tar.gz  4e6e4f5cb14c209262e33e6816d70221a2fe49eb69eaf0a06f065598ac602c68  https://github.com/OpenMathLib/OpenBLAS/releases/download/v0.3.26/OpenBLAS-0.3.26.tar.gz
+# --- end section: engine sources ---
+
+# --- section: trial Open CASCADE builds (scripts/in-container/occt.sh) ---
+# OCCT_TRIAL=<version> file sha256 url, against the `occt` pin above.
+# --- end section: trial Open CASCADE builds ---
+
+# --- section: desktop shell runtime (scripts/desktop/stage.sh) ---
+# Electron, MIT, the official release zips. The digests are those the release lists in
+# https://github.com/electron/electron/releases/download/v<version>/SHASUMS256.txt; the stage script
+# checks the download against both.
+ELECTRON_VERSION=44.9.3
+ELECTRON_WIN32_X64_ZIP_SHA256=41a1ffa0541cb0f2c9b9fe920dd2cef1793ad0ea2ada1a9582958880f4d1b23c
+ELECTRON_LINUX_X64_ZIP_SHA256=6e7fd2d450d442507b846ace4ae6e2bd17e1b1653e86a033b5231abfc23e6df4
+# --- end section: desktop shell runtime ---

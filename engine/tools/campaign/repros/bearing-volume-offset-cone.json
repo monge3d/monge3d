@@ -1,0 +1,27 @@
+{
+ "file": "freecad/Mechanical_Parts_Bearings_608ZZ_Ball_Bearing",
+ "seed": 1,
+ "engine": "0.0.1",
+ "failure": {
+  "status": "volume",
+  "message": "volume changed by 2.367 of the first-order change"
+ },
+ "original": 4,
+ "chain": [
+  {
+   "label": "offsetRegion - on cone",
+   "type": "offsetRegion",
+   "params": {
+    "faces": [
+     "imported:1#2"
+    ],
+    "distance": -0.5
+   },
+   "expected": -12.079088,
+   "planar": true,
+   "area": 24.15817598,
+   "face": "imported:1#2",
+   "body": "1"
+  }
+ ]
+}

@@ -1,0 +1,19 @@
+#!/bin/sh
+# SPDX-FileCopyrightText: 2026 Monge3D contributors
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Usage: monge3d-thumbnailer <input.mprt> <output.png> [size]
+# Writes the picture a part file carries as its first member, "thumbnail" (base64 PNG, decision
+# 231). Only the head of the file is read, which may be hundreds of megabytes; the picture is
+# written as it is (256 pixels), a file manager scales it. Exits 1 when the file has none.
+set -eu
+[ "$#" -ge 2 ] || { echo "usage: $0 input output [size]" >&2; exit 2; }
+head -c 4194304 -- "$1" | tr -d '\n\r' |
+  sed -n 's/^{[[:space:]]*"thumbnail"[[:space:]]*:[[:space:]]*"\([A-Za-z0-9+\/=]*\)".*/\1/p' |
+  base64 -d >"$2.tmp" 2>/dev/null || true
+if [ -s "$2.tmp" ] && [ "$(head -c 4 -- "$2.tmp" | tail -c 3)" = "PNG" ]; then
+  mv -- "$2.tmp" "$2"
+else
+  rm -f -- "$2.tmp"
+  exit 1
+fi

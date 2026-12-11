@@ -1,0 +1,34 @@
+{
+ "file": "nist/nist_ftc_08_asme1_rc-geometry",
+ "seed": 1,
+ "engine": "0.0.1",
+ "failure": {
+  "status": "timeout"
+ },
+ "original": 6,
+ "chain": [
+  {
+   "label": "moveFace +5 on plane",
+   "type": "moveFace",
+   "params": {
+    "faces": [
+     "imported:1#2"
+    ],
+    "motion": {
+     "type": "distance",
+     "direction": [
+      0,
+      0,
+      1
+     ],
+     "distance": 5
+    }
+   },
+   "expected": 181044.3,
+   "planar": true,
+   "area": 36208.85906,
+   "face": "imported:1#2",
+   "body": "1"
+  }
+ ]
+}

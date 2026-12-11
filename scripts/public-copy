@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Monge3D contributors
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Usage: scripts/public-copy [--from <commit>] <output-dir>
+# Writes into <output-dir> (absent or empty) a bare repository whose only branch, main, is the
+# history of the integration branch (or of <commit>) from the public root named in
+# scripts/public-copy.rules, cleaned for publication by the same rules: the root becomes one
+# parentless commit "Monge3D, first public commit", every later commit of the first-parent line
+# follows with one parent, merges included; paths removed, texts replaced, identities rewritten.
+# Nothing only earlier commits hold is copied. The whole result is then checked against the rules;
+# exit 1 if anything they name is left, or if they name no root, and then nothing in <output-dir>
+# may be pushed. The same root, source and rules give the same commits, so a later copy extends
+# the published main. Pushes nothing. Decision 644 and its amendment on the public root.
+set -euo pipefail
+. "$(dirname "$0")/lib.sh"
+
+from=atelier/modelisation
+if [ "${1:-}" = --from ]; then from="${2:?--from takes a commit}"; shift 2; fi
+[ $# -eq 1 ] || die "usage: scripts/public-copy [--from <commit>] <output-dir>" 2
+commit="$(git -C "$REPO_ROOT" rev-parse --verify --quiet "$from^{commit}")" || die "no commit $from" 2
+
+mkdir -p "$1"
+out="$(cd "$1" && pwd)"
+[ -z "$(ls -A "$out")" ] || die "$out is not empty" 2
+staging="$(mktemp -d "$(dirname "$out")/.public-copy.XXXXXX")"
+trap 'rm -rf "$staging"' EXIT
+
+# git-filter-repo, MIT (COPYING and COPYING.mit of the release). Fetched here, where the caller's
+# network settings apply; public-copy.sh checks it again before use.
+filter_repo=git-filter-repo-2.47.0.tar.xz
+filter_repo_sha=4662cbe5918196a9f1b5b3e1211a32e61cff1812419c21df4f47c5439f09e902
+cache="${XDG_CACHE_HOME:-$HOME/.cache}/monge3d/public-copy"
+if ! { [ -f "$cache/$filter_repo" ] && echo "$filter_repo_sha  $cache/$filter_repo" | sha256sum -c --quiet - >/dev/null 2>&1; }; then
+  mkdir -p "$cache"
+  curl -fsSL --proto '=https' --retry 3 -o "$cache/$filter_repo" \
+    "https://github.com/newren/git-filter-repo/releases/download/v2.47.0/$filter_repo"
+fi
+echo "$filter_repo_sha  $cache/$filter_repo" | sha256sum -c --quiet - || die "$filter_repo does not match its SHA-256"
+cp "$cache/$filter_repo" "$staging/"
+
+git init -q --bare -b main "$staging/source.git"
+git -C "$staging/source.git" fetch -q --no-tags "$REPO_ROOT" "$commit"
+git -C "$staging/source.git" update-ref refs/heads/main "$commit"
+echo "public-copy: from $from ($commit)"
+
+# The toolchain image without Compose, which not every machine that publishes has; no network.
+with_lock docker run --rm --init --network none --user "$(id -u):$(id -g)" -e HOME=/tmp \
+  --cap-drop ALL --security-opt no-new-privileges:true --pids-limit 2048 \
+  --label "$PROJECT_IMAGE_LABEL" \
+  -v "$REPO_ROOT:/work:ro" -v "$staging:/staging" -v "$out:/out" -w /work \
+  "$PROJECT_IMAGE" scripts/in-container/public-copy.sh "$filter_repo_sha" </dev/null

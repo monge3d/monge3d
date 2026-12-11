@@ -1,0 +1,107 @@
+STEP reader: collect the solids of each representation once when naming sub-shapes
+
+STEPCAFControl_Reader::ExpandSubShapes collects, for each part, the items of
+its representation and of every representation it relates to as Rep1. The
+placement of a component in its assembly is such a relationship, so each part
+also collects the representation of its assembly, with its N placements, and
+the transfer of N parts grows with the square of N (about 4.8 s of 4000
+parts). collectRepresentationItems now keeps only the manifold solid breps and
+shell based surface models, the only items ExpandSubShapes uses, in the same
+order, and holds the collection of each representation it has visited: the
+same labels, linear in the parts. Unchanged in upstream master on 2026-11-20.
+
+--- a/src/DataExchange/TKDESTEP/STEPCAFControl/STEPCAFControl_Reader.cxx
++++ b/src/DataExchange/TKDESTEP/STEPCAFControl/STEPCAFControl_Reader.cxx
+@@ -6117,15 +6117,29 @@
+ 
+ //=======================================================================
+ // function : collectRepresentationItems
+-// purpose  : recursive collection of representation items for given representation
+-//           with all representations, related to it.
++// purpose  : recursive collection of the manifold solid breps and shell based
++//           surface models of given representation with all representations
++//           related to it, in the order of the items.
++//           The placement of a component in its assembly is such a relationship,
++//           so every part reaches the representation of its assembly: theCache
++//           holds the collection of each representation already visited, which
++//           keeps that walk linear in the number of parts.
+ //=======================================================================
+ 
+-void collectRepresentationItems(
+-  const Interface_Graph&                                          theGraph,
+-  const occ::handle<StepShape_ShapeRepresentation>&               theRepresentation,
+-  NCollection_Sequence<occ::handle<StepRepr_RepresentationItem>>& theItems)
++static const NCollection_Sequence<occ::handle<StepRepr_RepresentationItem>>&
++  collectRepresentationItems(
++    const Interface_Graph&                            theGraph,
++    const occ::handle<StepShape_ShapeRepresentation>& theRepresentation,
++    NCollection_DataMap<occ::handle<Standard_Transient>,
++                        NCollection_Sequence<occ::handle<StepRepr_RepresentationItem>>>& theCache)
+ {
++  if (const NCollection_Sequence<occ::handle<StepRepr_RepresentationItem>>* aCached =
++        theCache.Seek(theRepresentation))
++  {
++    return *aCached;
++  }
++
++  NCollection_Sequence<occ::handle<StepRepr_RepresentationItem>> anItems;
+   for (NCollection_HArray1<occ::handle<StepRepr_RepresentationItem>>::Iterator anIter(
+          theRepresentation->Items()->Array1());
+        anIter.More();
+@@ -6136,7 +6150,11 @@
+     {
+       continue;
+     }
+-    theItems.Append(anReprItem);
++    if (anReprItem->IsKind(STANDARD_TYPE(StepShape_ManifoldSolidBrep))
++        || anReprItem->IsKind(STANDARD_TYPE(StepShape_ShellBasedSurfaceModel)))
++    {
++      anItems.Append(anReprItem);
++    }
+   }
+ 
+   Interface_EntityIterator entIt =
+@@ -6151,10 +6169,19 @@
+         occ::down_cast<StepShape_ShapeRepresentation>(aRelationship->Rep2());
+       if (!aRepr.IsNull())
+       {
+-        collectRepresentationItems(theGraph, aRepr, theItems);
++        const NCollection_Sequence<occ::handle<StepRepr_RepresentationItem>>& aRelated =
++          collectRepresentationItems(theGraph, aRepr, theCache);
++        for (NCollection_Sequence<occ::handle<StepRepr_RepresentationItem>>::Iterator anIter(
++               aRelated);
++             anIter.More();
++             anIter.Next())
++        {
++          anItems.Append(anIter.Value());
++        }
+       }
+     }
+   }
++  return *theCache.Bound(theRepresentation, std::move(anItems));
+ }
+ 
+ //=================================================================================================
+@@ -6176,6 +6203,9 @@
+   }
+ 
+   const Interface_Graph& Graph = Reader().WS()->Graph();
++  NCollection_DataMap<occ::handle<Standard_Transient>,
++                      NCollection_Sequence<occ::handle<StepRepr_RepresentationItem>>>
++    aReprItemsCache;
+ 
+   for (NCollection_DataMap<TopoDS_Shape,
+                            occ::handle<StepBasic_ProductDefinition>,
+@@ -6218,9 +6248,9 @@
+       continue;
+     }
+ 
+-    // Access representation items
+-    NCollection_Sequence<occ::handle<StepRepr_RepresentationItem>> aReprItems;
+-    collectRepresentationItems(Graph, aShapeRepr, aReprItems);
++    // Access the solids and shell based surface models
++    const NCollection_Sequence<occ::handle<StepRepr_RepresentationItem>>& aReprItems =
++      collectRepresentationItems(Graph, aShapeRepr, aReprItemsCache);
+ 
+     if (aReprItems.Length() == 0)
+     {

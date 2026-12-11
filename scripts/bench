@@ -1,0 +1,120 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Monge3D contributors
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Usage: scripts/bench [-C <worktree>] <test|lint|capture|build|mesh-spike|campaign|deb|server|third-party-sources> [args]
+#        scripts/bench status
+# Runs a gate on the first build bench that is switched on, reachable and free,
+# through scripts/remote, and says which one gave the verdict. A bench that is
+# lost during a run is skipped and the run starts again on the next one.
+# Exit codes: those of the gate (0, 1, 3), 2 usage, 4 every bench stayed busy
+# or absent for MONGE3D_LOCK_WAIT seconds, 5 no bench is switched on.
+# Settings, never in the repository: ~/.config/monge3d/remote/benches.env
+#   MONGE3D_BENCH_CONF  a file whose `MONGE3D_BENCHES=` (or `BANCS_COMPILATION=`) line
+#                       lists the benches, comma-separated, in order of preference
+#   MONGE3D_BENCH_OFF   a file listing, one per line, the benches switched off
+#   MONGE3D_BENCH_PLACES  optional, lines `<bench> <n>`: how many runs a bench takes at
+#                       once, capped by `BANCS_COMPILATION_MAX=<bench>:<max>,...` in the
+#                       same file as the order; a bench missing there takes its maximum.
+#                       A bench whose .env names its lock files keeps them.
+#   MONGE3D_BENCH_ACTIVE  optional directory: while a run is on a bench, it holds
+#                       `<bench>.<pid>` (first line the gate, second the checkout, a third
+#                       line `running` once it has a slot), so that the board can count
+#                       the runs of each bench, running and waiting.
+# and one ~/.config/monge3d/remote/<bench>.env per bench (see scripts/remote).
+# Decision 145.
+set -uo pipefail
+. "$(dirname "$0")/lib.sh"
+
+CONF_DIR="$HOME/.config/monge3d/remote"
+[ -r "$CONF_DIR/benches.env" ] || die "no $CONF_DIR/benches.env: no bench is configured" 5
+# shellcheck disable=SC1091
+. "$CONF_DIR/benches.env"
+: "${MONGE3D_BENCH_CONF:?}" "${MONGE3D_BENCH_OFF:?}"
+
+# The value files are read, never sourced: they belong to the machine.
+benches() {
+  sed -n -E 's/^(MONGE3D_BENCHES|BANCS_COMPILATION)=//p' "$MONGE3D_BENCH_CONF" 2>/dev/null | head -n 1 | tr -d '"'"'" | tr ',' ' '
+}
+switched_off() { grep -qxF "$1" "$MONGE3D_BENCH_OFF" 2>/dev/null; }
+places() {
+  local max n
+  max="$(sed -n -E 's/^BANCS_COMPILATION_MAX=//p' "$MONGE3D_BENCH_CONF" 2>/dev/null | head -n 1 \
+    | tr ',' '\n' | sed -n "s/^$1://p")"
+  n="$(awk -v b="$1" '$1 == b { print $2; exit }' "${MONGE3D_BENCH_PLACES:-/dev/null}" 2>/dev/null)"
+  [[ "$max" =~ ^[1-9][0-9]*$ ]] || { [[ "$n" =~ ^[1-9][0-9]*$ ]] && echo "$n"; return; }
+  [[ "$n" =~ ^[1-9][0-9]*$ ]] && [ "$n" -le "$max" ] || n="$max"
+  echo "$n"
+}
+# Passes stderr through; once the bench has given the run a slot, the mark gets a third
+# line `running`, so that waiting and running runs are told apart.
+note_running() {
+  local l
+  while IFS= read -r l; do
+    case "$l" in "remote: running in "*) [ -n "$1" ] && [ -e "$1" ] && echo running >> "$1" ;; esac
+    printf '%s\n' "$l" >&2
+  done
+}
+slot_locks() { local i out=""; for ((i = 1; i <= $1; i++)); do out+="slot-$i.lock "; done; echo "${out% }"; }
+
+if [ "${1:-}" = status ]; then
+  for b in $(benches); do
+    if switched_off "$b"; then echo "$b: off"
+    elif scripts_out="$("$REPO_ROOT/scripts/remote" --bench "$b" status 2>&1)"; then
+      n="$(places "$b")"
+      echo "$b: on, reachable${n:+, $n at once}"
+    else echo "$b: on, unreachable ($(printf '%s' "$scripts_out" | tail -n 1))"
+    fi
+  done
+  exit 0
+fi
+
+pass=()
+if [ "${1:-}" = -C ]; then pass=(-C "$2"); shift 2; fi
+[ -n "${1:-}" ] || die "usage: scripts/bench [-C <worktree>] <test|lint|capture|build|mesh-spike|campaign|deb|server|third-party-sources> [args]" 2
+case "$1" in test|lint|capture|build|mesh-spike|campaign|deb|debian12|server|third-party-sources) ;; *) die "scripts/bench runs gates only; use scripts/remote --bench <name> for $1" 2 ;; esac
+case "$1 ${2:-}" in "capture --pin") die "capture --pin pins this machine's engine; run it through the local gate" 2 ;; esac
+
+target="$(git -C "${pass[1]:-$PWD}" rev-parse --show-toplevel 2>/dev/null)" || die "not inside a git checkout" 2
+mkdir -p "$target/.logs"
+exec 6>>"$target/.logs/.bench.lock"
+flock -n 6 || die "a gate from this worktree is already running" 4
+
+# Each bench is tried with a short wait, so that a busy one gives way to the next
+# instead of holding the run; the overall wait is MONGE3D_LOCK_WAIT.
+mark=""
+trap '[ -n "$mark" ] && rm -f "$mark"' EXIT
+trap 'exit 130' INT TERM
+deadline=$((SECONDS + ${MONGE3D_LOCK_WAIT:-2700}))
+step_wait="${MONGE3D_BENCH_STEP_WAIT:-20}"
+while :; do
+  on=0
+  for b in $(benches); do
+    switched_off "$b" && continue
+    on=1
+    echo "bench: trying $b" >&2
+    n="$(places "$b")"
+    mark=""
+    if [ -n "${MONGE3D_BENCH_ACTIVE:-}" ] && mkdir -p "$MONGE3D_BENCH_ACTIVE" 2>/dev/null; then
+      mark="$MONGE3D_BENCH_ACTIVE/$b.$$"
+      printf '%s\n%s\n' "$*" "$target" > "$mark"
+    fi
+    if [ -n "$n" ]; then
+      MONGE3D_REMOTE_LOCKS="$(slot_locks "$n")" MONGE3D_LOCK_WAIT="$step_wait" \
+        "$REPO_ROOT/scripts/remote" --bench "$b" "${pass[@]}" "$@" 2> >(note_running "$mark")
+    else
+      MONGE3D_LOCK_WAIT="$step_wait" "$REPO_ROOT/scripts/remote" --bench "$b" "${pass[@]}" "$@" \
+        2> >(note_running "$mark")
+    fi
+    rc=$?
+    [ -n "$mark" ] && rm -f "$mark"
+    case "$rc" in
+      4) echo "bench: $b is busy" >&2 ;;
+      5) echo "bench: $b is absent" >&2 ;;
+      *) echo "bench: verdict from $b (exit $rc)" >&2; exit "$rc" ;;
+    esac
+  done
+  [ "$on" -eq 1 ] || die "every bench is switched off" 5
+  [ "$SECONDS" -ge "$deadline" ] && die "every bench stayed busy or absent" 4
+  sleep 15
+done

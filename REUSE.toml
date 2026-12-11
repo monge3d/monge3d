@@ -1,0 +1,125 @@
+# SPDX-FileCopyrightText: 2026 Monge3D contributors
+# SPDX-License-Identifier: AGPL-3.0-or-later
+version = 1
+
+[[annotations]]
+path = [
+  "**/*.md",
+  "**/*.json",
+  "ui/pnpm-lock.yaml",
+  "packaging/windows/LISEZMOI.txt",
+  "docs/help/shots/**/*.png",
+  "docs/help/shots.tsv",
+  "site/shots/*.png",
+  ".gitignore",
+  "LICENSE",
+]
+precedence = "closest"
+SPDX-FileCopyrightText = "2026 Monge3D contributors"
+SPDX-License-Identifier = "AGPL-3.0-or-later"
+
+# osifont, an ISO 3098 lettering for drawing sheets, from
+# https://github.com/hikikomori82/osifont at commit 2e9aa86a8a09b044e08c00f5a4a2505dc3ca9f6e (the GPL-3 variant, osifont.ttf).
+[[annotations]]
+path = "ui/public/fonts/osifont.ttf"
+precedence = "override"
+SPDX-FileCopyrightText = "osifont contributors <https://github.com/hikikomori82/osifont>"
+SPDX-License-Identifier = "GPL-3.0-only WITH Font-exception-2.0"
+
+# Liberation Sans, the font of the texts of a part, compiled into the engine: LiberationSans-Regular.ttf of
+# liberation-fonts-ttf-2.1.5 from https://github.com/liberationfonts/liberation-fonts (release 2.1.5), SHA-256
+# 76d04c18ea243f426b7de1f3ad208e927008f961dc5945e5aad352d0dfde8ee8, with the LICENSE file of that archive.
+[[annotations]]
+path = ["engine/fonts/LiberationSans-Regular.ttf", "engine/fonts/LiberationSans-LICENSE.txt"]
+precedence = "override"
+SPDX-FileCopyrightText = ["2010 Google Corporation", "2012 Red Hat, Inc."]
+SPDX-License-Identifier = "OFL-1.1"
+
+# IBM Plex Sans and IBM Plex Mono, the lettering of the dialogs, latin subset as
+# woff2, from the npm packages @fontsource/ibm-plex-sans and @fontsource/ibm-plex-mono 5.3.0.
+[[annotations]]
+path = ["ui/public/fonts/ibm-plex-*.woff2", "ui/public/fonts/IBM-Plex-OFL-1.1.txt"]
+precedence = "override"
+SPDX-FileCopyrightText = ["2017 IBM Corp.", "2019 IBM Corp."]
+SPDX-License-Identifier = "OFL-1.1"
+
+# The photographed environments of Studio: 1k Radiance HDR images from Poly Haven
+# (https://polyhaven.com/hdris, licence https://polyhaven.com/license, CC0 for every asset),
+# each pinned by URL and SHA-256 in ui/src/viewport/hdri.ts; the PNG thumbnails are those
+# images downscaled and tone mapped.
+[[annotations]]
+path = ["ui/public/hdri/*.hdr", "ui/public/hdri/*.png"]
+precedence = "override"
+SPDX-FileCopyrightText = "Poly Haven <https://polyhaven.com>"
+SPDX-License-Identifier = "CC0-1.0"
+
+# numpy 2.4.6 for Python journals: the wheel of Pyodide 314.0.7's distribution, unmodified, its
+# SHA-256 that of the pinned package's pyodide-lock.json (checked by ui/dev/pyodideFiles.js). Its
+# licence expression is that of the wheel's own METADATA, its texts in its .dist-info/licenses.
+[[annotations]]
+path = "ui/vendor/pyodide/numpy-*.whl"
+precedence = "override"
+SPDX-FileCopyrightText = "2005-2025 NumPy Developers"
+SPDX-License-Identifier = "BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0"
+
+# The notices of what Pyodide 314.0.7 compiles into pyodide.asm.wasm, shipped with the interface by
+# scripts/desktop/ui-licenses.mjs: its npm package (sha512 of pnpm-lock.yaml) carries no licence
+# file, and the components were read from the strings of that wasm (CPython 3.14.2, Emscripten
+# 5.0.3 with its musl, bzip2 1.0.6 of Emscripten's ports). Taken unmodified from upstream tags:
+# CPython v3.14.2 LICENSE (SHA-256 b0e25a78cffb43f4d92de8b61ccfa1f1f98ecbc22330b54b5251e7b6ba010231)
+# and Doc/license.rst (c695d550b135e53e38807e76496d1db17d22c40e461d1f3f354c86188d3305dd), the notices
+# of the code CPython bundles; Emscripten 5.0.3 LICENSE (620a78084fc7ca97c0b5dea9abf891f3ffcadfdbf305276f099c9c4e12fc1d86)
+# and system/lib/libc/musl/COPYRIGHT (f9bc4423732350eb0b3f7ed7e91d530298476f8fec0c6c427a1c04ade22655af);
+# https://github.com/emscripten-ports/bzip2 tag 1.0.6 LICENSE (4919cfb14a73cd64fcef67b107613970cf1659a09aa675dba31314f373bc7204).
+[[annotations]]
+path = ["ui/vendor/pyodide/licenses/CPython-LICENSE.txt", "ui/vendor/pyodide/licenses/CPython-bundled-software.txt"]
+precedence = "override"
+SPDX-FileCopyrightText = "2001 Python Software Foundation"
+SPDX-License-Identifier = "PSF-2.0"
+
+[[annotations]]
+path = ["ui/vendor/pyodide/licenses/Emscripten-LICENSE.txt", "ui/vendor/pyodide/licenses/musl-COPYRIGHT.txt"]
+precedence = "override"
+SPDX-FileCopyrightText = ["2010-2014 Emscripten authors", "2005-2020 Rich Felker, et al."]
+SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = "ui/vendor/pyodide/licenses/bzip2-LICENSE.txt"
+precedence = "override"
+SPDX-FileCopyrightText = "1996-2010 Julian R Seward"
+SPDX-License-Identifier = "bzip2-1.0.6"
+
+# The notice shipped beside the Windows test build of the engine
+# (scripts/windows/build-engine). It stands for the statically linked
+# executable, so it carries the licences of every component that executable
+# contains; the sources themselves are pinned in scripts/windows/deps.lock and
+# are not part of this repository.
+[[annotations]]
+path = "scripts/windows/THIRD-PARTY.txt"
+precedence = "override"
+SPDX-FileCopyrightText = [
+  "2026 Monge3D contributors",
+  "Open CASCADE SAS",
+  "Jonathan Westhues and the SolveSpace contributors",
+  "Eigen contributors",
+  "Microsoft Corporation, Daan Leijen",
+  "2013-2023 Niels Lohmann",
+  "mingw-w64 contributors",
+  "Free Software Foundation, Inc.",
+]
+SPDX-License-Identifier = "AGPL-3.0-or-later AND LGPL-2.1-only WITH OCCT-exception-1.0 AND GPL-3.0-or-later AND MPL-2.0 AND MIT AND ZPL-2.1 AND BSD-3-Clause AND GPL-3.0-or-later WITH GCC-exception-3.1"
+
+# The notices of the Debian package and of the server image name the libraries they depend on;
+# those stay in their own packages, so the text itself is ours.
+[[annotations]]
+path = ["packaging/linux/THIRD-PARTY-debian12.txt", "packaging/server/THIRD-PARTY.txt"]
+precedence = "override"
+SPDX-FileCopyrightText = "2026 Monge3D contributors"
+SPDX-License-Identifier = "AGPL-3.0-or-later"
+
+# Patches on the pinned Open CASCADE source: changes to LGPL code, under its terms.
+[[annotations]]
+path = "scripts/occt-patches/**/*.patch"
+precedence = "override"
+SPDX-FileCopyrightText = ["Open CASCADE SAS and Open CASCADE Technology contributors", "2026 Monge3D contributors"]
+SPDX-License-Identifier = "LGPL-2.1-only WITH OCCT-exception-1.0"

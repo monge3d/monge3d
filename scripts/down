@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Monge3D contributors
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Usage: scripts/down
+# Stops the development server. Volumes and the image are kept.
+set -euo pipefail
+. "$(dirname "$0")/lib.sh"
+compose_cmd down

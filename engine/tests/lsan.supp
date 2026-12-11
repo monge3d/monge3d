@@ -1,0 +1,25 @@
+# SPDX-FileCopyrightText: 2026 Monge3D contributors
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Leaks inside Open CASCADE 8.0.1 that the engine cannot fix. Each entry names
+# the narrowest frame that identifies it: a leak reached any other way must still
+# fail the tests. Review this list when the geometry library is upgraded.
+
+# One-time registration of the data-exchange parameters, never freed.
+leak:Interface_Static::Init
+leak:STEPControl_Controller::STEPControl_Controller
+
+# The STEP writer loses two small arrays (48 bytes) on every export.
+leak:GeomToStep_MakeDirection::GeomToStep_MakeDirection
+
+# The STEP parser of 8.0.1 loses the text of each syntax error it records (80 bytes): the message
+# of a refused file, never freed with the reader's data.
+leak:StepFile_ReadData::AddError
+
+# The table of presentation drivers the XCAF application makes once, held by a static handle never freed.
+leak:TPrsStd_DriverTable::Get
+
+# The signal handler allocates the exception a fault becomes and jumps out of the
+# frame that held it: each fault caught loses that exception, about 100 bytes.
+# Only the fault a test raises on purpose is excused.
+leak:faultOnPurpose

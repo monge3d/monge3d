@@ -1,0 +1,98 @@
+# SPDX-FileCopyrightText: 2026 Monge3D contributors
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Every resource created here carries the Compose project label "monge3d";
+# scripts/purge-project.sh relies on it. Use the scripts/ wrappers rather than
+# calling compose directly.
+name: monge3d
+
+x-toolchain: &toolchain
+  # The tag names the Open CASCADE baked in: checkouts on either side of a change of it keep their own
+  # image, here and on the benches.
+  build:
+    context: .
+    dockerfile: docker/Dockerfile
+  image: local/monge3d-build:occt-8.0.1
+  user: "1000:1000"
+  working_dir: /work
+  init: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  pids_limit: 2048
+  volumes:
+    - .:/work
+    - home:/home/builder
+    - build:/work/build
+    - node_modules:/work/ui/node_modules
+
+services:
+  # Long-running: serves the UI. Bound to the host loopback only.
+  # MONGE3D_SERVE_DIR lets it serve another checkout than the working tree, and
+  # ENGINE_BIN another engine than the one last built, so that what is shown
+  # does not change under the person looking at it while work is in progress.
+  dev:
+    <<: *toolchain
+    command: ["pnpm", "--dir", "ui", "dev"]
+    # The served site comes back by itself after the host restarts.
+    restart: unless-stopped
+    volumes:
+      - ${MONGE3D_SERVE_DIR:-.}:/work
+      - home:/home/builder
+      - build:/work/build
+      - node_modules:/work/ui/node_modules
+    ports:
+      - "127.0.0.1:5173:5173"
+    environment:
+      # Extra host names the server answers to when it sits behind a reverse proxy.
+      UI_ALLOWED_HOSTS: ${UI_ALLOWED_HOSTS:-}
+      ENGINE_BIN: ${ENGINE_BIN:-/work/build/dev/engine/monge3d-engine}
+    mem_limit: 2g
+    memswap_limit: 2g
+    cpus: 1
+
+  # One-shot: compiles and tests. Run through scripts/build and scripts/test.
+  build:
+    <<: *toolchain
+    profiles: [oneshot]
+    labels:
+      org.monge3d.role: build
+    mem_limit: 6g
+    memswap_limit: 6g
+    cpus: 3
+    environment:
+      CMAKE_BUILD_PARALLEL_LEVEL: "3"
+      CTEST_PARALLEL_LEVEL: "3"
+
+  # One-shot: cross-compiles the engine for Windows x86_64, its own image and the
+  # same isolation as build. Run through scripts/windows/build-engine.
+  build-windows:
+    <<: *toolchain
+    build:
+      context: docker
+      dockerfile: Dockerfile.windows
+    image: local/monge3d-build-windows:latest
+    profiles: [oneshot]
+    labels:
+      org.monge3d.role: build
+    volumes:
+      - .:/work
+      - home:/home/builder
+      - build:/work/build
+    mem_limit: 6g
+    memswap_limit: 6g
+    cpus: 3
+    environment:
+      CMAKE_BUILD_PARALLEL_LEVEL: "3"
+
+volumes:
+  home:
+  build:
+  node_modules:
+
+# The subnet is pinned: a proxy on the machine lets the containers through by the gateway's address.
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: 192.168.16.0/20
+          gateway: 192.168.16.1

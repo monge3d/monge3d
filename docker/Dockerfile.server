@@ -1,0 +1,112 @@
+# SPDX-FileCopyrightText: 2026 Monge3D contributors
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# The self-hosted server image (docs/SELF-HOSTING.md): the release engine, the interface built by
+# vite and the Node server that carries the one to the other, run as an unprivileged user. Build
+# from the repository root: docker build -f docker/Dockerfile.server -t monge3d-server .
+# The context is cut down by Dockerfile.server.dockerignore; scripts/server/context packs the same.
+
+# Same stage as the first one of docker/Dockerfile, line for line, so that a machine which built
+# the development image reuses its layers instead of building Open CASCADE again (about 35 minutes).
+FROM ubuntu:24.04 AS deps
+ARG DEPS_JOBS=4
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        ca-certificates curl git g++ cmake ninja-build zlib1g-dev libx11-dev \
+    && rm -rf /var/lib/apt/lists/*
+COPY scripts/in-container/occt.sh scripts/in-container/netgen.sh /src/scripts/in-container/
+COPY scripts/windows/deps.lock /src/scripts/windows/
+COPY scripts/occt-patches /src/scripts/occt-patches
+COPY engine/cmake/FindOCCT.cmake /src/engine/cmake/
+RUN version="$(awk '$1 == "occt" { print $2 }' /src/scripts/windows/deps.lock)" \
+    && OCCT_WORK=/tmp/occt OCCT_JOBS="$DEPS_JOBS" /src/scripts/in-container/occt.sh "$version" /opt/monge3d-deps \
+    && NETGEN_WORK=/tmp/netgen NETGEN_JOBS="$DEPS_JOBS" /src/scripts/in-container/netgen.sh /opt/monge3d-deps \
+    && rm -rf /tmp/occt /tmp/netgen
+
+# Every FROM names the same base: scripts/remote sends the bases a bench lacks, read from these lines.
+FROM ubuntu:24.04 AS build
+ARG JOBS=4
+# Same pins as docker/Dockerfile.
+ARG NODE_VERSION=24.21.0
+ARG NODE_SHA256=fd8e59d5a511510f6a298afb548f18c7d2b1be404d8b4a27d94fbe49f56cb2d6
+ARG PNPM_VERSION=12.11.2
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        ca-certificates curl xz-utils g++ cmake ninja-build zlib1g-dev libx11-dev \
+        libslvs1-dev nlohmann-json3-dev \
+        libeigen3-dev libamgcl-dev libsuitesparse-dev libopenblas-dev libspectra-dev \
+    && rm -rf /var/lib/apt/lists/*
+RUN curl -fsSL "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.xz" -o /tmp/node.tar.xz \
+    && echo "${NODE_SHA256}  /tmp/node.tar.xz" | sha256sum -c - \
+    && tar -xJf /tmp/node.tar.xz -C /usr/local --strip-components=1 --no-same-owner \
+    && rm /tmp/node.tar.xz \
+    && npm install -g "pnpm@${PNPM_VERSION}" \
+    && npm cache clean --force
+COPY --from=deps /opt/monge3d-deps /opt/monge3d-deps
+ENV CMAKE_PREFIX_PATH=/opt/monge3d-deps CI=1
+
+COPY ui/package.json ui/pnpm-lock.yaml /src/ui/
+RUN pnpm --dir /src/ui install --frozen-lockfile
+COPY . /src
+
+# A server whose engine refuses every solve is no release, as for the Linux package.
+RUN cmake -S /src -B /build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF >/tmp/configure.log 2>&1 \
+        || { tail -n 40 /tmp/configure.log; exit 1; } \
+    && if grep 'simulation: no solver\|simulation: no mesher' /tmp/configure.log; then exit 1; fi \
+    && cmake --build /build --target engine --parallel "$JOBS" \
+    && cmake --build /build --target mesher --parallel "$JOBS"
+
+RUN pnpm --dir /src/ui run build --outDir /out/ui --emptyOutDir
+# The server and the modules it shares with the development server and the desktop shell, as one file.
+RUN cd /src/ui && node --input-type=module -e ' \
+import { build } from "vite"; \
+await build({ configFile: false, logLevel: "warn", build: { ssr: "/src/packaging/server/main.mjs", outDir: "/tmp/server", emptyOutDir: true, target: "node22", rollupOptions: { output: { format: "es", entryFileNames: "main.mjs" } } } });' \
+    && cp /tmp/server/main.mjs /out/main.mjs
+
+# The engine and the mesher with the Open CASCADE and Netgen libraries they load, under their
+# sonames in engine/lib, which their run path names, as in the Linux package; the packages of the
+# distribution that hold the other libraries they and Node load, for the last stage to install.
+RUN mkdir -p /out/engine/lib /out/licenses \
+    && cp /build/engine/monge3d-engine /build/engine/monge3d-mesher /out/engine/ \
+    && for bin in /out/engine/monge3d-engine /out/engine/monge3d-mesher /usr/local/bin/node; do ldd "$bin"; done >/tmp/ldd.txt \
+    && awk '$2 == "=>" && index($3, "/opt/monge3d-deps/") == 1 { print $1, $3 }' /tmp/ldd.txt | sort -u \
+        | while read -r soname file; do cp "$(realpath "$file")" "/out/engine/lib/$soname"; done \
+    && awk '$2 == "=>" && $3 ~ /^\// && index($3, "/opt/monge3d-deps/") != 1 { print $3 }' /tmp/ldd.txt | sort -u \
+        | while read -r file; do \
+            real="$(realpath "$file")"; \
+            dpkg -S "$real" 2>/dev/null || dpkg -S "${real#/usr}" 2>/dev/null || dpkg -S "$file" 2>/dev/null \
+                || { echo "no package holds $file" >&2; exit 1; }; \
+          done | cut -d: -f1 | sort -u >/out/packages.txt \
+    && cp /src/LICENSES/*.txt /opt/monge3d-deps/share/licenses/*.txt /src/packaging/server/THIRD-PARTY.txt /out/licenses/ \
+    && cp /src/engine/fonts/LiberationSans-LICENSE.txt /out/licenses/LiberationSans-OFL-1.1.txt \
+    && node /src/scripts/desktop/ui-licenses.mjs /out/licenses \
+    && for pkg in nlohmann-json3-dev libeigen3-dev libamgcl-dev libspectra-dev; do \
+         cp "/usr/share/doc/$pkg/copyright" "/out/licenses/$pkg.copyright.txt"; \
+       done \
+    && cp /usr/local/LICENSE /out/licenses/node-LICENSE.txt
+
+FROM ubuntu:24.04
+ENV DEBIAN_FRONTEND=noninteractive
+COPY --from=build /out/packages.txt /tmp/packages.txt
+RUN apt-get update && xargs apt-get install -y --no-install-recommends </tmp/packages.txt \
+    && rm -rf /var/lib/apt/lists/* /tmp/packages.txt
+COPY --from=build /usr/local/bin/node /usr/local/bin/node
+COPY --from=build /out/ /opt/monge3d/
+# The notice sends to each package's copyright file: the image must keep them.
+RUN xargs dpkg-query -W -f '${Package} ${Version} source ${source:Package} ${source:Version}\n' </opt/monge3d/packages.txt \
+        >/opt/monge3d/licenses/system-packages.txt \
+    && while read -r pkg _; do [ -s "/usr/share/doc/$pkg/copyright" ] || { echo "no copyright file for $pkg" >&2; exit 1; }; done \
+        </opt/monge3d/licenses/system-packages.txt \
+    && rm /opt/monge3d/packages.txt \
+    && if ldd /opt/monge3d/engine/monge3d-engine /opt/monge3d/engine/monge3d-mesher /usr/local/bin/node | grep 'not found'; then exit 1; fi \
+    && useradd --system --uid 10001 --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin monge3d
+
+# The engine writes nothing but temporary files; a read-only container gives it a tmpfs here.
+ENV HOME=/tmp NODE_ENV=production
+WORKDIR /tmp
+USER 10001:10001
+EXPOSE 8080
+CMD ["/usr/local/bin/node", "/opt/monge3d/main.mjs"]
+
+LABEL org.monge3d.project=monge3d \
+      org.opencontainers.image.title="Monge3D server" \
+      org.opencontainers.image.licenses="AGPL-3.0-or-later"

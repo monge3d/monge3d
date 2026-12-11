@@ -1,0 +1,27 @@
+{
+ "file": "generated/turn-tiny-shoulders.step",
+ "seed": 1,
+ "engine": "0.0.1",
+ "failure": {
+  "status": "exception",
+  "message": "the faces could not be moved by this distance: their neighbours cannot follow (NCollection_DataMap::Find)"
+ },
+ "original": 1,
+ "chain": [
+  {
+   "label": "offsetRegion - on cylinder boss",
+   "type": "offsetRegion",
+   "params": {
+    "faces": [
+     "imported:1#9"
+    ],
+    "distance": -0.5
+   },
+   "expected": -466.52651,
+   "planar": false,
+   "area": 933.0530181,
+   "face": "imported:1#9",
+   "body": "1"
+  }
+ ]
+}

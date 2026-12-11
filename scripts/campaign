@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Monge3D contributors
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Usage: scripts/campaign [--only <regex>] [--file-timeout <s>]
+# Runs the STEP campaign in the toolchain container (scripts/in-container/campaign.sh); on a bench,
+# `scripts/bench [-C <worktree>] campaign`. Fetch the corpus first: python3 -I engine/tools/campaign/fetch.py
+set -euo pipefail
+. "$(dirname "$0")/lib.sh"
+run_build scripts/in-container/campaign.sh "$@"

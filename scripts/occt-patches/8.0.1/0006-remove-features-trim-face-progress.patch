@@ -1,0 +1,47 @@
+BOPAlgo_RemoveFeatures: poll the trimming of each grown face
+
+FillGap::TrimExtendedFaces gives each face it trims a step of its progress
+scope, but TrimFace runs its BOPAlgo_Builder without a range, so nothing polls
+the user break while it runs. Traced on abc 00003567, 00001943 and 00000401,
+a single trimming ran 75 to 127 s without a poll, well past the clock of the
+edit, where every other step of the removal stops within a second. The range
+of the step is now passed on to the builder: interrupted, it reports its
+errors, the face is left untrimmed and the loop stops, and RemoveFeatures
+returns on the user break after the gaps are filled, as for any other step.
+Still present in 8.0.1.
+
+--- a/src/ModelingAlgorithms/TKBO/BOPAlgo/BOPAlgo_RemoveFeatures.cxx
++++ b/src/ModelingAlgorithms/TKBO/BOPAlgo/BOPAlgo_RemoveFeatures.cxx
+@@ -653,11 +653,11 @@
+     TopExp::MapShapes(myFeature, TopAbs_EDGE, aFeatureEdgesMap);
+ 
+     Message_ProgressScope aPS(aPSOuter.Next(), "Trimming faces", aNbF);
+-    for (int i = 1; i <= aNbF && aPS.More(); ++i, aPS.Next())
++    for (int i = 1; i <= aNbF && aPS.More(); ++i)
+     {
+       const TopoDS_Face& aFOriginal = TopoDS::Face(theFaceExtFaceMap.FindKey(i));
+       const TopoDS_Face& aFExt      = TopoDS::Face(theFaceExtFaceMap(i));
+-      TrimFace(aFExt, aFOriginal, aFeatureEdgesMap, anEFExtMap, aGFInter);
++      TrimFace(aFExt, aFOriginal, aFeatureEdgesMap, anEFExtMap, aGFInter, aPS.Next());
+     }
+   }
+ 
+@@ -670,7 +670,8 @@
+     const NCollection_IndexedDataMap<TopoDS_Shape,
+                                      NCollection_List<TopoDS_Shape>,
+                                      TopTools_ShapeMapHasher>&           theEFExtMap,
+-    BOPAlgo_Builder&                                                     theGFInter)
++    BOPAlgo_Builder&                                                     theGFInter,
++    const Message_ProgressRange&                                         theRange)
+   {
+     // Map all edges of the extended face, to filter the result of trim
+     // from the faces containing these edges
+@@ -729,7 +730,7 @@
+     aGFTrim.SetRunParallel(myRunParallel);
+     aGFTrim.SetNonDestructive(true);
+ 
+-    aGFTrim.Perform();
++    aGFTrim.Perform(theRange);
+     if (aGFTrim.HasErrors())
+     {
+       return;

@@ -1,0 +1,21 @@
+# SPDX-FileCopyrightText: 2026 Monge3D contributors
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# The build context of docker/Dockerfile.server: what it builds from, and no private part, build
+# tree or log. scripts/server/context packs the same list for a bench.
+*
+!CMakeLists.txt
+!engine/
+!ui/
+!docs/help/
+!packaging/desktop/server.mjs
+!packaging/server/
+!LICENSES/
+!scripts/in-container/occt.sh
+!scripts/in-container/netgen.sh
+!scripts/windows/deps.lock
+!scripts/desktop/ui-licenses.mjs
+!scripts/occt-patches/
+!.build-info.json
+**/node_modules
+ui/dist

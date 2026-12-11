@@ -1,0 +1,80 @@
+{
+ "file": "generated/blend-block-all-edges.step",
+ "seed": 1,
+ "engine": "0.0.1",
+ "failure": {
+  "status": "timeout"
+ },
+ "original": 5,
+ "chain": [
+  {
+   "label": "offsetRegion -1 on plane",
+   "type": "offsetRegion",
+   "params": {
+    "faces": [
+     "imported:1#13"
+    ],
+    "distance": -1
+   },
+   "expected": -1680,
+   "planar": true,
+   "area": 1680,
+   "face": "imported:1#13",
+   "body": "1"
+  },
+  {
+   "label": "moveFace rotate 2 deg on plane",
+   "type": "moveFace",
+   "params": {
+    "faces": [
+     "imported:1#24"
+    ],
+    "motion": {
+     "type": "angle",
+     "axis": {
+      "type": "vector",
+      "point": [
+       80,
+       5,
+       30
+      ],
+      "direction": [
+       0,
+       -1,
+       0
+      ]
+     },
+     "angle": 2
+    }
+   },
+   "expected": 492.8019,
+   "planar": false,
+   "area": 1176,
+   "face": "imported:1#24",
+   "body": "1"
+  },
+  {
+   "label": "moveFace +1 on plane",
+   "type": "moveFace",
+   "params": {
+    "faces": [
+     "imported:1#1"
+    ],
+    "motion": {
+     "type": "distance",
+     "direction": [
+      -1,
+      0,
+      0
+     ],
+     "distance": 1
+    }
+   },
+   "expected": 1176,
+   "planar": true,
+   "area": 1176,
+   "face": "imported:1#1",
+   "body": "1"
+  }
+ ]
+}

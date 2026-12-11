@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-FileCopyrightText: 2026 Monge3D contributors -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<!-- The logo of the startup screen, `LOGO` in ui/src/splash/view.ts, on a graphite tile. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <defs>
+    <linearGradient id="tile" x1="0.3" y1="0" x2="0.7" y2="1">
+      <stop offset="0" stop-color="#2a2e33"/>
+      <stop offset="1" stop-color="#1a1c1f"/>
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="240" height="240" rx="52" fill="url(#tile)"/>
+  <g transform="translate(32 32) scale(3)" fill="none" stroke-linejoin="round" stroke-linecap="square" stroke-width="3.6">
+    <path d="M12 36 V56 L22 46 L32 56 L42 46 L52 56 V36" stroke="#c8794a" stroke-opacity=".35"/>
+    <path d="M12 28 V8 L22 18 L32 8 L42 18 L52 8 V28" stroke="#c8794a"/>
+    <line x1="4" y1="32" x2="60" y2="32" stroke="#e6e3de" stroke-width="1.6"/>
+  </g>
+</svg>

@@ -1,0 +1,48 @@
+{
+ "file": "freecad/Electrical_Parts_Motors_Stepper_28BYJ-48_28BYJ-48_4_arms_horn",
+ "seed": 1,
+ "engine": "0.0.1",
+ "failure": {
+  "status": "volume",
+  "message": "volume changed by 2.414 of the first-order change"
+ },
+ "original": 3,
+ "chain": [
+  {
+   "label": "deleteFace on cylinder hole",
+   "type": "deleteFace",
+   "params": {
+    "faces": [
+     "imported:1#16"
+    ]
+   },
+   "planar": false,
+   "area": 12.56637061,
+   "face": "imported:1#16",
+   "body": "1"
+  },
+  {
+   "label": "moveFace -1 on plane",
+   "type": "moveFace",
+   "params": {
+    "faces": [
+     "imported:1#2"
+    ],
+    "motion": {
+     "type": "distance",
+     "direction": [
+      1,
+      0,
+      0
+     ],
+     "distance": -1
+    }
+   },
+   "expected": -5,
+   "planar": true,
+   "area": 5,
+   "face": "imported:1#2",
+   "body": "1"
+  }
+ ]
+}

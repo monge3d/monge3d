@@ -1,0 +1,14 @@
+# SPDX-FileCopyrightText: 2026 Monge3D contributors
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Starts monge3d-release.service every Monday at 04:00, Paris time; a Monday the machine was off
+# is caught up at its next start.
+[Unit]
+Description=Monge3D weekly release, Mondays at 04:00 Paris time
+
+[Timer]
+OnCalendar=Mon *-*-* 04:00:00 Europe/Paris
+Persistent=true
+
+[Install]
+WantedBy=timers.target

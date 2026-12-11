@@ -1,0 +1,86 @@
+{
+ "file": "generated/blend-small-on-large.step",
+ "seed": 1,
+ "engine": "0.0.1",
+ "failure": {
+  "status": "timeout"
+ },
+ "original": 5,
+ "chain": [
+  {
+   "label": "offsetRegion -1 on plane",
+   "type": "offsetRegion",
+   "params": {
+    "faces": [
+     "imported:1#24"
+    ],
+    "distance": -1
+   },
+   "expected": -239800.04,
+   "planar": true,
+   "area": 239800.04,
+   "face": "imported:1#24",
+   "body": "1"
+  },
+  {
+   "label": "moveFace +5 on plane",
+   "type": "moveFace",
+   "params": {
+    "faces": [
+     "imported:1#11"
+    ],
+    "motion": {
+     "type": "distance",
+     "direction": [
+      0,
+      0,
+      1
+     ],
+     "distance": 5
+    }
+   },
+   "expected": 2995401.2,
+   "planar": true,
+   "area": 599080.24,
+   "face": "imported:1#11",
+   "body": "1"
+  },
+  {
+   "label": "resizeBlend x1.25 on cylinder boss",
+   "type": "resizeBlend",
+   "params": {
+    "faces": [
+     "imported:1#20"
+    ],
+    "radius": 0.124971
+   },
+   "planar": false,
+   "area": 94.21636368,
+   "face": "imported:1#20",
+   "body": "1"
+  },
+  {
+   "label": "moveFace +3 on plane",
+   "type": "moveFace",
+   "params": {
+    "faces": [
+     "imported:1#11"
+    ],
+    "motion": {
+     "type": "distance",
+     "direction": [
+      0,
+      0,
+      1
+     ],
+     "distance": 3
+    }
+   },
+   "expected": 1797001.2,
+   "planar": true,
+   "area": 599000.4052,
+   "face": "imported:1#11",
+   "body": "1"
+  }
+ ]
+}

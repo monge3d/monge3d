@@ -1,0 +1,38 @@
+Monge3D pour Windows (version de test)
+======================================
+
+Lancer
+------
+1. Extraire tout le dossier de l'archive (clic droit sur le .zip, « Extraire tout »).
+   Ne pas lancer depuis l'intérieur du .zip sans l'avoir extrait.
+2. Double-cliquer sur Monge3D.exe, dans le dossier Monge3D.
+   Monge3D s'ouvre dans sa propre fenêtre.
+
+Quitter
+-------
+Fermer la fenêtre de Monge3D.
+
+Où sont les fichiers
+--------------------
+Le travail en cours est gardé automatiquement par Monge3D, dans le dossier
+%APPDATA%\Monge3D de l'utilisateur, et retrouvé au lancement suivant. Le
+travail gardé par l'ancienne version, celle qui s'ouvrait dans le navigateur,
+reste dans le navigateur et n'apparaît pas ici. Pour garder une pièce dans un
+fichier, l'enregistrer : Monge3D demande où l'écrire.
+
+Au premier lancement
+--------------------
+- Windows peut afficher « Windows a protégé votre ordinateur » : le programme
+  n'est pas signé. Cliquer sur « Informations complémentaires », puis
+  « Exécuter quand même ».
+- Si le pare-feu demande une autorisation, on peut refuser : Monge3D ne parle
+  qu'à cet ordinateur, jamais au réseau.
+- Un antivirus peut mettre monge3d-engine.exe en quarantaine : il faudrait
+  alors l'autoriser.
+
+Contenu
+-------
+Monge3D.exe         le programme (Electron, qui affiche l'interface)
+resources\app\      l'interface et le moteur de géométrie (engine\)
+licenses\           les textes des licences
+BUILD.txt           le numéro de cette version

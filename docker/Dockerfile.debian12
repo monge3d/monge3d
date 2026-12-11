@@ -1,0 +1,82 @@
+# SPDX-FileCopyrightText: 2026 Monge3D contributors
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Toolchain of the Debian 12 package (scripts/linux/package-debian12): the release engine linked
+# against Open CASCADE 8.0.1 and Netgen built here from the pins of every build, which the package
+# carries (decision 488), and against bookworm's own libslvs; the solver against its Eigen, CHOLMOD
+# and OpenBLAS with the AMGCL headers bookworm lacks, and the interface. No tests run here, so
+# Catch2, clang-tidy, the browser of the visual bench and Spectra are left out. Built on the bench
+# itself (scripts/remote debian12), which reaches Docker Hub through no proxy: the base image is
+# sent, with a context of the files Dockerfile.debian12.dockerignore keeps.
+
+# Same recipe as the first stage of docker/Dockerfile, on bookworm's libraries.
+FROM debian:bookworm AS deps
+ARG DEPS_JOBS=4
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        ca-certificates curl git g++ cmake ninja-build zlib1g-dev libx11-dev \
+    && rm -rf /var/lib/apt/lists/*
+COPY scripts/in-container/occt.sh scripts/in-container/netgen.sh /src/scripts/in-container/
+COPY scripts/windows/deps.lock /src/scripts/windows/
+COPY scripts/occt-patches /src/scripts/occt-patches
+COPY engine/cmake/FindOCCT.cmake /src/engine/cmake/
+RUN version="$(awk '$1 == "occt" { print $2 }' /src/scripts/windows/deps.lock)" \
+    && OCCT_WORK=/tmp/occt OCCT_JOBS="$DEPS_JOBS" /src/scripts/in-container/occt.sh "$version" /opt/monge3d-deps \
+    && NETGEN_WORK=/tmp/netgen NETGEN_JOBS="$DEPS_JOBS" /src/scripts/in-container/netgen.sh /opt/monge3d-deps \
+    && rm -rf /tmp/occt /tmp/netgen
+
+FROM debian:bookworm
+
+# Same pins as docker/Dockerfile.
+ARG NODE_VERSION=24.21.0
+ARG NODE_SHA256=fd8e59d5a511510f6a298afb548f18c7d2b1be404d8b4a27d94fbe49f56cb2d6
+ARG PNPM_VERSION=12.11.2
+# Same pin as scripts/windows/deps.lock. MIT, header only, used without Boost (AMGCL_NO_BOOST).
+ARG AMGCL_VERSION=1.4.3
+ARG AMGCL_SHA256=e920d5767814ce697d707d1f359a16c9b9eb79eba28fe19e14c18c2a505fe0ad
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+# The root CMakeLists.txt needs CMake 3.28; bookworm has 3.25, bookworm-backports 3.31. It builds,
+# it ships nothing.
+RUN echo "deb http://deb.debian.org/debian bookworm-backports main" >/etc/apt/sources.list.d/backports.list \
+    && apt-get update && apt-get install -y --no-install-recommends \
+        ca-certificates curl xz-utils git jq python3 dpkg-dev file \
+        g++ ninja-build \
+        libslvs1-dev nlohmann-json3-dev \
+        libeigen3-dev libsuitesparse-dev libopenblas-dev \
+        libgtk-3-0 libnss3 libasound2 libegl1 libegl-mesa0 libgbm1 \
+    && apt-get install -y --no-install-recommends -t bookworm-backports cmake \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY --from=deps /opt/monge3d-deps /opt/monge3d-deps
+ENV CMAKE_PREFIX_PATH=/opt/monge3d-deps
+
+RUN curl -fsSL "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.xz" -o /tmp/node.tar.xz \
+    && echo "${NODE_SHA256}  /tmp/node.tar.xz" | sha256sum -c - \
+    && tar -xJf /tmp/node.tar.xz -C /usr/local --strip-components=1 --no-same-owner \
+    && rm /tmp/node.tar.xz \
+    && npm install -g "pnpm@${PNPM_VERSION}" \
+    && npm cache clean --force
+
+RUN curl -fsSL "https://github.com/ddemidov/amgcl/archive/refs/tags/${AMGCL_VERSION}.tar.gz" -o /tmp/amgcl.tar.gz \
+    && echo "${AMGCL_SHA256}  /tmp/amgcl.tar.gz" | sha256sum -c - \
+    && mkdir /tmp/amgcl && tar -xzf /tmp/amgcl.tar.gz -C /tmp/amgcl --strip-components=1 --no-same-owner \
+    && cp -r /tmp/amgcl/amgcl /usr/local/include/ \
+    && install -D -m 0644 /tmp/amgcl/LICENSE.md /usr/local/share/doc/amgcl/LICENSE.md \
+    && rm -rf /tmp/amgcl /tmp/amgcl.tar.gz
+
+# uid 1000, as in the development image, so that the copy of the worktree stays the caller's.
+RUN groupadd -g 1000 builder \
+    && useradd -u 1000 -g 1000 -m -d /home/builder -s /bin/bash builder \
+    && mkdir -p /work/build /work/ui/node_modules \
+    && chown -R 1000:1000 /work /home/builder
+
+ENV HOME=/home/builder \
+    PNPM_HOME=/home/builder/.local/share/pnpm \
+    CI=1
+
+USER 1000:1000
+WORKDIR /work
+CMD ["bash"]
+
+LABEL org.monge3d.project=monge3d

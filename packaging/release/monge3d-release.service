@@ -1,0 +1,16 @@
+# SPDX-FileCopyrightText: 2026 Monge3D contributors
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# The weekly release (scripts/release, decision 640), started by monge3d-release.timer.
+# A login shell, because a user service gets neither the profile's PATH nor its proxy settings.
+# The checkout must be clean and at the tip of the integration branch, or the run refuses.
+[Unit]
+Description=Monge3D weekly release
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/projects/monge3d
+ExecStart=/bin/bash -lc 'exec %h/projects/monge3d/scripts/release'
+TimeoutStartSec=12h

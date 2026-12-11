@@ -1,0 +1,33 @@
+# SPDX-FileCopyrightText: 2026 Monge3D contributors
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Cross toolchain for the Windows x86_64 test build of the engine
+# (scripts/windows/build-engine). Nothing here ships except the mingw-w64
+# runtime, which is linked statically into the executable. Wine is left out on
+# purpose: the result is not run on this machine.
+FROM ubuntu:24.04
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+# The posix variant of mingw-w64 is required: std::thread and std::mutex, which
+# Open CASCADE and the engine use, are missing from the win32-threads variant.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        ca-certificates curl xz-utils git cmake ninja-build \
+        g++-mingw-w64-x86-64-posix gcc-mingw-w64-x86-64-posix \
+        binutils-mingw-w64-x86-64 mingw-w64-x86-64-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+# Same account as the development image, so that files written to the
+# bind-mounted repository belong to the host user.
+RUN groupmod -n builder ubuntu \
+    && usermod -l builder -d /home/builder -m -s /bin/bash ubuntu \
+    && mkdir -p /work/build \
+    && chown -R 1000:1000 /work /home/builder
+
+ENV HOME=/home/builder
+
+USER 1000:1000
+WORKDIR /work
+CMD ["bash"]
+
+LABEL org.monge3d.project=monge3d

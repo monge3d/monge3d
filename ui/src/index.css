@@ -1,0 +1,343 @@
+/*
+SPDX-FileCopyrightText: 2026 Monge3D contributors
+SPDX-License-Identifier: AGPL-3.0-or-later
+*/
+@import "tailwindcss";
+
+/* ISO 3098 lettering of drawing sheets (decision 51). */
+@font-face {
+  font-family: "osifont";
+  src: url("/fonts/osifont.ttf") format("truetype");
+  font-display: block;
+}
+
+/* The lettering of the dialogs, served with the application: no font is fetched from the network (decision 151). */
+@font-face {
+  font-family: "IBM Plex Sans";
+  src: url("/fonts/ibm-plex-sans-latin-400-normal.woff2") format("woff2");
+  font-weight: 400;
+  font-display: swap;
+}
+@font-face {
+  font-family: "IBM Plex Sans";
+  src: url("/fonts/ibm-plex-sans-latin-500-normal.woff2") format("woff2");
+  font-weight: 500;
+  font-display: swap;
+}
+@font-face {
+  font-family: "IBM Plex Sans";
+  src: url("/fonts/ibm-plex-sans-latin-600-normal.woff2") format("woff2");
+  font-weight: 600 700;
+  font-display: swap;
+}
+@font-face {
+  font-family: "IBM Plex Mono";
+  src: url("/fonts/ibm-plex-mono-latin-400-normal.woff2") format("woff2");
+  font-weight: 400;
+  font-display: swap;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+/* Native checkboxes and radios take the accent of the theme; a class still gives a signal colour where one is meant. */
+:root {
+  accent-color: var(--accent);
+}
+
+/* Every drop-down list draws the same thin chevron in `muted` as the groups and the number fields, not the browser's arrow: two 1.5 px strokes, so that the colour follows the theme. */
+select:not([multiple]):not([size]) {
+  appearance: none;
+  padding-right: 20px;
+  background-image:
+    linear-gradient(45deg, transparent calc(50% - 0.75px), var(--muted) calc(50% - 0.75px), var(--muted) calc(50% + 0.75px), transparent calc(50% + 0.75px)),
+    linear-gradient(135deg, transparent calc(50% - 0.75px), var(--muted) calc(50% - 0.75px), var(--muted) calc(50% + 0.75px), transparent calc(50% + 0.75px));
+  background-size: 5px 5px;
+  background-position:
+    right 11px center,
+    right 6px center;
+  background-repeat: no-repeat;
+}
+
+/* An application window never scrolls as a page: a tooltip, a menu or a label near an edge would otherwise add scroll bars that come and go with the window size. */
+html,
+body {
+  overflow: hidden;
+}
+
+/* The Command Finder outlines the command a result points to, in red. */
+.finder-mark {
+  outline: 2px solid #e53935;
+  outline-offset: 1px;
+  animation: finder-blink 0.9s ease-in-out infinite;
+}
+@keyframes finder-blink {
+  50% {
+    outline-color: rgb(229 57 53 / 0.3);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .finder-mark {
+    animation: none;
+  }
+}
+
+/* Assembly constraint symbols (decision 577): thin and faint in the colour of their status; one under the pointer, selected or failing at full strength. */
+[data-constraint-symbol] {
+  --symbol-halo: color-mix(in srgb, var(--panel) 70%, transparent);
+  color: var(--symbol-tone);
+  opacity: 0.72;
+  transition: opacity 80ms linear;
+}
+[data-constraint-symbol]:hover,
+[data-constraint-symbol][data-strong] {
+  opacity: 1;
+}
+[data-constraint-symbol]:hover {
+  color: var(--g-preselection);
+}
+[data-constraint-symbol][data-selected] {
+  color: var(--g-selection);
+}
+[data-constraint-symbol] [data-leader] {
+  opacity: 0.55;
+}
+[data-constraint-symbol] [data-halo] text {
+  stroke: var(--symbol-halo);
+}
+
+/* A ribbon group without room leaves the row but stays mounted, measured; the one chosen in the overflow menu hangs under the ribbon. */
+[data-ribbon-group][data-overflow] {
+  position: absolute;
+  top: 100%;
+  right: 4px;
+  width: max-content;
+  z-index: 46;
+}
+[data-ribbon-group][data-overflow="hidden"] {
+  visibility: hidden;
+  pointer-events: none;
+}
+[data-ribbon-group][data-overflow="open"] {
+  margin-top: 2px;
+  padding: 2px 6px 0;
+  border: 1px solid var(--dialog-border);
+  border-radius: var(--radius-menu);
+  background: var(--dialog);
+  box-shadow: var(--dialog-shadow);
+}
+
+/* The stages of a ribbon group short of room (`fitRibbon`): long small labels folded on two lines, small buttons three high with their label, icons only, then one button that opens the group. Rows are 20 pixels apart by 2, on whole pixels. */
+[data-ribbon-collapse] {
+  display: none;
+}
+[data-measuring] [data-ribbon-collapse] {
+  display: flex;
+  position: absolute;
+  visibility: hidden;
+}
+[data-ribbon-icon] svg {
+  width: 24px;
+  height: 24px;
+}
+/* A small label runs on one line at 12 pixels while its group has the room. */
+[data-fold] [data-label-line] {
+  display: inline;
+}
+:is([data-stage="1"], [data-stage="2"]) [data-fold] > span {
+  width: 84px;
+  white-space: normal;
+  text-align: left;
+  font-size: 10px;
+  line-height: 10px;
+}
+:is([data-stage="1"], [data-stage="2"]) [data-fold] [data-label-line] {
+  display: block;
+}
+:is([data-stage="2"], [data-stage="3"]) [data-ribbon-row] {
+  display: grid;
+  grid-auto-flow: column;
+  grid-template-rows: repeat(3, 20px);
+  align-content: center;
+  align-items: center;
+  gap: 2px 2px;
+}
+:is([data-stage="2"], [data-stage="3"]) [data-ribbon-row] div {
+  display: contents;
+}
+:is([data-stage="2"], [data-stage="3"]) [data-ribbon-row] button {
+  height: 20px;
+}
+:is([data-stage="2"], [data-stage="3"]) [data-large] {
+  width: auto;
+  min-width: 0;
+  max-width: none;
+  flex-direction: row;
+  justify-content: flex-start;
+  gap: 6px;
+  padding: 0 6px;
+  font-size: 12px;
+  line-height: 16px;
+}
+:is([data-stage="2"], [data-stage="3"]) [data-large] > span {
+  white-space: nowrap;
+  min-height: 0;
+}
+/* Beside its icon a large button's label has the room of its row: its lines run on as one. */
+:is([data-stage="2"], [data-stage="3"]) [data-large] [data-label-line] {
+  display: inline;
+}
+:is([data-stage="2"], [data-stage="3"]) [data-large] > svg {
+  width: 15px;
+  height: 15px;
+}
+[data-stage="3"] [data-ribbon-row] button {
+  justify-content: center;
+  gap: 0;
+  padding: 0 4px;
+}
+[data-stage="3"] [data-ribbon-row] button > span {
+  display: none;
+}
+[data-ribbon-group][data-stage="4"] > [data-ribbon-body] {
+  display: none;
+}
+[data-ribbon-group][data-stage="4"] > [data-ribbon-collapse] {
+  display: flex;
+}
+[data-ribbon-group][data-stage="4"][data-open] > [data-ribbon-collapse] {
+  background: var(--copper-soft);
+  box-shadow: inset 0 0 0 1px var(--copper);
+}
+[data-ribbon-group][data-stage="4"][data-open] > [data-ribbon-body] {
+  display: flex;
+  position: absolute;
+  top: 100%;
+  left: 0;
+  z-index: 46;
+  width: max-content;
+  margin-top: 2px;
+  padding: 2px 6px 0;
+  border: 1px solid var(--dialog-border);
+  border-radius: var(--radius-menu);
+  background: var(--dialog);
+  box-shadow: var(--dialog-shadow);
+}
+
+/* Work in progress: a ring turning in the accent of the theme. Without motion it stays still, a quarter lit. */
+.busy-ring {
+  display: inline-block;
+  width: 0.75rem;
+  height: 0.75rem;
+  flex-shrink: 0;
+  border-radius: 9999px;
+  border: 2px solid var(--border);
+  border-top-color: var(--accent);
+  animation: busy-turn 0.8s linear infinite;
+}
+@keyframes busy-turn {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .busy-ring {
+    animation: none;
+  }
+}
+
+/* The engine works for the user: the wait cursor over the whole window, and what would change the model takes no
+   click until it is done. The graphics window stays free, so that the view can still be turned, panned and zoomed. */
+:root[data-engine-busy],
+:root[data-engine-busy] * {
+  cursor: wait !important;
+}
+:root[data-engine-busy] [data-busy-blocks] {
+  pointer-events: none;
+}
+:root[data-engine-busy] [data-busy-stop] {
+  cursor: pointer !important;
+}
+:root[data-engine-busy] [data-busy-stop]:disabled {
+  cursor: wait !important;
+}
+/* A bar that moves when the stage is not counted. Without motion it stays still, a third lit. */
+.busy-sweep {
+  animation: busy-sweep 1.2s ease-in-out infinite;
+}
+@keyframes busy-sweep {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(300%);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .busy-sweep {
+    animation: none;
+  }
+}
+
+/* Scroll bars are drawn by the application: thin, in the colours of the theme, widening under the pointer. Not `scrollbar-width`, which in Chromium turns the pseudo-elements off. */
+*::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+*::-webkit-scrollbar-track,
+*::-webkit-scrollbar-corner {
+  background: transparent;
+}
+*::-webkit-scrollbar-thumb {
+  background-color: var(--scroll-thumb);
+  background-clip: padding-box;
+  border: 3px solid transparent;
+  border-radius: var(--radius-field);
+  min-height: 24px;
+  min-width: 24px;
+}
+*::-webkit-scrollbar-thumb:hover,
+*::-webkit-scrollbar-thumb:active {
+  background-color: var(--scroll-thumb-hover);
+  border-width: 1.5px;
+}
+
+/* Sketch constraint symbols (decisions 573 and 660): thin and faint; a Coincident square wider than the point it sits on; one marked `data-strong` (selected, preselected, failing, relaxed) at full strength. Only those over the sketch: the Constraints folder marks its type letters `data-glyph` too. */
+[data-sketch-annotations] [data-glyph] {
+  --glyph-icon: 14px;
+  --glyph-stroke: 1.4;
+  --glyph-box: 10px;
+  --glyph-ring: 9px;
+  --glyph-line: 1px;
+  opacity: 0.72;
+  transition: opacity 80ms linear;
+}
+[data-sketch-annotations] [data-glyph]:hover,
+[data-sketch-annotations] [data-glyph][data-strong] {
+  opacity: 1;
+}
+[data-sketch-annotations] [data-glyph] [data-glyph-mark="icon"] svg {
+  width: var(--glyph-icon);
+  height: var(--glyph-icon);
+  stroke-width: var(--glyph-stroke);
+}
+[data-sketch-annotations] [data-glyph] [data-glyph-mark="box"],
+[data-sketch-annotations] [data-glyph] [data-glyph-mark="ring"] {
+  border-style: solid;
+  border-width: var(--glyph-line);
+}
+[data-sketch-annotations] [data-glyph] [data-glyph-mark][data-dashed] {
+  border-style: dashed;
+}
+[data-sketch-annotations] [data-glyph] [data-glyph-mark="box"] {
+  width: var(--glyph-box);
+  height: var(--glyph-box);
+}
+[data-sketch-annotations] [data-glyph] [data-glyph-mark="ring"] {
+  width: var(--glyph-ring);
+  height: var(--glyph-ring);
+  border-radius: 999px;
+}

@@ -1,0 +1,14 @@
+# SPDX-FileCopyrightText: 2026 Monge3D contributors
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Undefined behaviour inside Open CASCADE 8.0.1 inline code that the engine cannot fix.
+# Its incremental allocator hands out list and map nodes on 4-byte boundaries, so a
+# shape or handle it stores there sits misaligned for its 8-byte members, and every
+# inline accessor of the library that reads one is reported (shapes, handles, list
+# nodes, downcasts). The faults land in our binary only because those inline
+# functions were compiled with it, while the uninstrumented libraries call them.
+# Only the alignment check is recoverable (see the asan preset), and only in the
+# library's headers: any other report still stops the test (halt_on_error in
+# scripts/in-container/test.sh), and a misaligned access in the engine's own source too.
+# Review this list when the geometry library is upgraded.
+alignment:/opencascade/

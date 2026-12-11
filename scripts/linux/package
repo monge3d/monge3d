@@ -1,0 +1,188 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Monge3D contributors
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Usage: scripts/linux/package [--stage-only | --debian12] [engine binary]
+# Assembles build/linux/monge3d_<version>_amd64.deb: the desktop shell laid out by
+# scripts/desktop/stage.sh, installed under /opt/monge3d with a `monge3d` command and a menu entry,
+# and a Linux engine (default: the one of the dev preset, build/dev/engine/monge3d-engine). The
+# engine carries Open CASCADE and Netgen and links libslvs of the distribution: the package depends on
+# the packages that hold them, read from the image it runs in, so the .deb installs on that
+# release only. Runs itself in the Ubuntu 24.04 toolchain container. --stage-only stops at the
+# folder build/linux/stage/monge3d/, which runs in place.
+# --debian12 runs only inside the Debian 12 image (scripts/linux/build-debian12.sh) and writes
+# build/deb12/monge3d_<version>-1_amd64.deb for Debian 12 and 13 and Ubuntu 24.04 and later: it
+# carries the libraries those name differently, and dpkg-shlibdeps computes the rest (decision 641).
+# MONGE3D_VERSION, YYYY.WW or YYYY.WW.N (decision 640), sets the version; else 0.0.<build number>.
+set -euo pipefail
+die() { printf 'error: %s\n' "$1" >&2; exit 1; }
+[ -z "${MONGE3D_VERSION:-}" ] || [[ "$MONGE3D_VERSION" =~ ^[0-9]{4}\.(0[1-9]|[1-4][0-9]|5[0-3])(\.[1-9][0-9]*)?$ ]] \
+  || die "MONGE3D_VERSION=$MONGE3D_VERSION is neither YYYY.WW nor YYYY.WW.N"
+here="$(cd "$(dirname "$0")" && pwd)"
+repo="$(cd "$here/../.." && pwd)"
+if [ "$repo" != /work ]; then
+  . "$repo/scripts/lib.sh"
+  "$repo/scripts/build-info" "$repo" >/dev/null
+  if [ -n "${MONGE3D_VERSION:-}" ]; then
+    ensure_mountpoints
+    with_lock compose_cmd --profile oneshot run --rm -T -e MONGE3D_VERSION build scripts/linux/package "$@"
+  else
+    run_build scripts/linux/package "$@"
+  fi
+  exit
+fi
+stage_only=0 debian12=0
+[ "${1:-}" = --stage-only ] && { stage_only=1; shift; }
+[ "${1:-}" = --debian12 ] && { debian12=1; shift; }
+engine="${1:-/work/build/dev/engine/monge3d-engine}"
+[ -x "$engine" ] || die "no Linux engine at $engine; build the engine first"
+
+out=/work/build/linux
+[ "$debian12" = 1 ] && out=/work/build/deb12
+stage=$out/stage/monge3d
+/work/scripts/desktop/stage.sh linux-x64 "$stage"
+cp "$engine" "$stage/resources/app/engine/monge3d-engine"
+# The engine runs the mesher of the simulation as a child process, found beside it.
+mesher="$(dirname "$engine")/monge3d-mesher"
+[ -x "$mesher" ] && cp "$mesher" "$stage/resources/app/engine/monge3d-mesher"
+# Open CASCADE and Netgen are built by the image, no distribution ships them (decision 488): the
+# libraries the engine and the mesher load from there travel in engine/lib, which their run path
+# names as $ORIGIN/lib, under their sonames, with their licences.
+deps=/opt/monge3d-deps
+mkdir -p "$stage/resources/app/engine/lib"
+for bin in "$stage/resources/app/engine/monge3d-engine" "$stage/resources/app/engine/monge3d-mesher"; do
+  [ -x "$bin" ] && ldd "$bin"
+done | awk -v d="$deps/" '$2 == "=>" && index($3, d) == 1 { print $1, $3 }' | sort -u |
+  while read -r soname path; do cp "$(realpath "$path")" "$stage/resources/app/engine/lib/$soname"; done
+[ -n "$(ls "$stage/resources/app/engine/lib")" ] || die "the engine loads nothing from $deps: it was not built in this image"
+readelf -d "$stage/resources/app/engine/monge3d-engine" | grep -q 'R.*PATH.*\$ORIGIN/lib' \
+  || die "the engine's run path does not name \$ORIGIN/lib"
+cp "$deps"/share/licenses/*.txt "$stage/licenses/"
+# libslvs is in Debian 12 only, and SuiteSparse 7 renamed CHOLMOD 3 and its parts: they travel
+# beside Open CASCADE, from bookworm, with their Debian copyright files and the licences those name.
+# Debian links SuiteSparse with an $ORIGIN run path, so CHOLMOD finds its parts and METIS there.
+carried="libslvs1 libcholmod3 libamd2 libcamd2 libccolamd2 libcolamd2 libsuitesparseconfig5 libmetis5"
+if [ "$debian12" = 1 ]; then
+  for bin in "$stage/resources/app/engine/monge3d-engine" "$stage/resources/app/engine/monge3d-mesher"; do
+    [ -x "$bin" ] && ldd "$bin"
+  done | awk '$2 == "=>" && $3 ~ /^\// { print $1, $3 }' | sort -u |
+    while read -r soname path; do
+      pkg="$(dpkg -S "$(realpath "$path")" 2>/dev/null || dpkg -S "$path" 2>/dev/null || true)"
+      pkg="${pkg%%:*}"
+      case " $carried " in *" $pkg "*) ;; *) continue ;; esac
+      cp "$(realpath "$path")" "$stage/resources/app/engine/lib/$soname"
+      install -m 0644 "/usr/share/doc/$pkg/copyright" "$stage/licenses/$pkg.copyright.txt"
+      echo "$pkg $soname"
+    done >"$out/carried.txt"
+  for pkg in $carried; do
+    grep -q "^$pkg " "$out/carried.txt" || die "$pkg is not loaded by the engine: the image changed, see what to carry"
+    # The sources offered with each release are those of the lock: a carried binary of another
+    # version would have none.
+    read -r src srcver < <(dpkg-query -W -f '${source:Package} ${source:Version}\n' "$pkg")
+    awk -v s="$src" -v v="$srcver" '$1 == s && $2 == v { found = 1 } END { exit !found }' /work/scripts/linux/carried-sources.lock \
+      || die "$pkg comes from $src $srcver, not pinned in scripts/linux/carried-sources.lock"
+  done
+  readelf -d "$stage/resources/app/engine/lib/libcholmod.so.3" | grep -q 'RUNPATH.*\$ORIGIN' \
+    || die "libcholmod.so.3 has no \$ORIGIN run path: its parts would be searched on the system"
+  for f in $(grep -ho '/usr/share/common-licenses/[A-Za-z0-9.+-]*' "$stage"/licenses/*.copyright.txt | sort -u); do
+    [ -f "$f" ] && install -m 0644 "$f" "$stage/licenses/common-licenses-${f##*/}.txt"
+  done
+fi
+tr -d '\r' <"$stage/BUILD.txt" >"$stage/BUILD.txt.lf" && mv "$stage/BUILD.txt.lf" "$stage/BUILD.txt"
+if [ "$stage_only" = 1 ]; then
+  echo "staged $stage"
+  exit 0
+fi
+
+/work/scripts/desktop/fuses.sh "$stage"
+
+version="${MONGE3D_VERSION:-$(jq -r '.version // "0.0.\(.number)"' /work/.build-info.json)}"
+[ "$debian12" = 1 ] && version="$version-1"
+root=$out/deb
+rm -rf "$root"
+mkdir -p "$root/DEBIAN" "$root/opt" "$root/usr/bin" "$root/usr/share/applications" "$root/usr/share/doc/monge3d" "$root/usr/share/mime/packages" "$root/usr/share/thumbnailers" "$root/usr/share/icons/hicolor/scalable/apps"
+cp -a "$stage" "$root/opt/monge3d"
+# The notice of the Windows build describes static linking; this one, the libraries of the system.
+if [ "$debian12" = 1 ]; then
+  install -m 0644 /work/packaging/linux/THIRD-PARTY-debian12.txt "$root/opt/monge3d/licenses/THIRD-PARTY.txt"
+  # Compiled into the engine from headers: AMGCL fetched by the image, Eigen from libeigen3-dev.
+  install -m 0644 /usr/local/share/doc/amgcl/LICENSE.md "$root/opt/monge3d/licenses/AMGCL-MIT.txt"
+  install -m 0644 /work/LICENSES/MPL-2.0.txt "$root/opt/monge3d/licenses/Eigen-MPL-2.0.txt"
+  for pkg in nlohmann-json3-dev libeigen3-dev; do
+    install -m 0644 "/usr/share/doc/$pkg/copyright" "$root/opt/monge3d/licenses/$pkg.copyright.txt"
+  done
+fi
+# Chromium's sandbox needs this helper setuid root where unprivileged user namespaces are refused.
+chmod 4755 "$root/opt/monge3d/chrome-sandbox"
+ln -s /opt/monge3d/monge3d "$root/usr/bin/monge3d"
+{
+  cat /work/LICENSES/AGPL-3.0-or-later.txt
+  printf '\n\nThe program runs on Electron (MIT) and Chromium (BSD-3-Clause and the licences of the\ncomponents it bundles); their notices are in /opt/monge3d/licenses/electron-LICENSE.txt and\n/opt/monge3d/licenses/chromium-LICENSES.html.\n'
+  printf 'The components it bundles or links, and where their licences are, are listed in\n/opt/monge3d/licenses/THIRD-PARTY.txt, which ends with the offer of their source.\n'
+  printf '\nThe complete corresponding source of Monge3D is at https://monge3d.org/source; the sources\nof the third-party components are attached to each release at https://monge3d.org/releases.\n'
+} >"$root/usr/share/doc/monge3d/copyright"
+install -m 0644 /work/packaging/linux/monge3d.svg "$root/usr/share/icons/hicolor/scalable/apps/monge3d.svg"
+# Part files show their picture in the file managers: the type, then a thumbnailer for it (decision 231).
+install -m 0755 /work/packaging/linux/monge3d-thumbnailer "$root/usr/bin/monge3d-thumbnailer"
+install -m 0644 /work/packaging/linux/monge3d-part.xml "$root/usr/share/mime/packages/monge3d-part.xml"
+install -m 0644 /work/packaging/linux/monge3d.thumbnailer "$root/usr/share/thumbnailers/monge3d.thumbnailer"
+cat >"$root/usr/share/applications/monge3d.desktop" <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=Monge3D
+Comment=Parametric mechanical CAD modeler
+Exec=/opt/monge3d/monge3d %U
+Icon=monge3d
+Terminal=false
+Categories=Graphics;Engineering;3DGraphics;
+MimeType=application/x-monge3d-part;
+StartupWMClass=Monge3D
+EOF
+
+# The packages that hold the shared libraries of the engine and of Electron, as installed here.
+if [ "$debian12" = 1 ]; then
+  # Direct needs only, with the minimum versions the symbols files give. The libraries Electron
+  # ships beside itself (libffmpeg.so and others) are found through -l and belong to no package.
+  # ANGLE opens the system's GL and EGL at run time, which no ELF header says.
+  # Without Netgen in the image there is no mesher, and the engine says that meshing is unavailable.
+  mesher_installed=
+  [ -x "$root/opt/monge3d/resources/app/engine/monge3d-mesher" ] && mesher_installed="$root/opt/monge3d/resources/app/engine/monge3d-mesher"
+  mkdir -p "$out/shlibs/debian"
+  printf 'Source: monge3d\n\nPackage: monge3d\nArchitecture: amd64\n' >"$out/shlibs/debian/control"
+  depends="$(cd "$out/shlibs" && dpkg-shlibdeps -O --ignore-missing-info -l"$root/opt/monge3d" -l"$root/opt/monge3d/resources/app/engine/lib" \
+      "$root/opt/monge3d/resources/app/engine/monge3d-engine" $mesher_installed "$root"/opt/monge3d/resources/app/engine/lib/*.so* "$root/opt/monge3d/monge3d" "$root"/opt/monge3d/*.so* 2>"$out/shlibs/warnings.txt" |
+    sed -n 's/^shlibs:Depends=//p')" || true
+  rm -rf "$out/shlibs/debian"
+  [ -n "$depends" ] || { tail -n 20 "$out/shlibs/warnings.txt" >&2; die "dpkg-shlibdeps found no dependency"; }
+  # Names in Depends are those of bookworm: the t64 packages of later releases provide them.
+  depends="$(tr ',' '\n' <<<"$depends" | sed 's/^ *//' | awk -v c=" $carried " 'index(c, " " $1 " ") == 0' | paste -sd, | sed 's/,/, /g')"
+  depends="$depends, libgl1, libegl1"
+  echo "carried: $(cut -d' ' -f2 "$out/carried.txt" | paste -sd' ')"
+else
+depends="$(
+  { ldd "$stage/resources/app/engine/monge3d-engine"; [ ! -x "$stage/resources/app/engine/monge3d-mesher" ] || ldd "$stage/resources/app/engine/monge3d-mesher"; ldd "$stage/monge3d"; } |
+    awk '$2 == "=>" && $3 ~ /^\// { print $3 }' | sort -u |
+    while read -r lib; do dpkg -S "$(realpath "$lib")" 2>/dev/null || dpkg -S "$lib" 2>/dev/null || true; done |
+    cut -d: -f1 | sort -u | paste -sd, | sed 's/,/, /g'
+)"
+fi
+[ -n "$depends" ] || die "no dependency found for the engine and the shell"
+missing="$( { ldd "$stage/resources/app/engine/monge3d-engine"; [ ! -x "$stage/resources/app/engine/monge3d-mesher" ] || ldd "$stage/resources/app/engine/monge3d-mesher"; ldd "$stage/monge3d"; } | grep 'not found' || true)"
+[ -z "$missing" ] || die "libraries missing in the image, the package would not name them: $missing"
+cat >"$root/DEBIAN/control" <<EOF
+Package: monge3d
+Version: $version
+Architecture: amd64
+Maintainer: Monge3D contributors
+Installed-Size: $(du -sk --exclude=DEBIAN "$root" | cut -f1)
+Depends: $depends, xdg-utils, shared-mime-info, coreutils, sed
+Section: graphics
+Priority: optional
+Description: parametric mechanical CAD modeler
+ Monge3D models mechanical parts and assemblies from sketches and features,
+ on the Open CASCADE geometry kernel. Test build.
+EOF
+deb=$out/monge3d_${version}_amd64.deb
+dpkg-deb --root-owner-group -Zxz --build "$root" "$deb" >/dev/null
+rm -rf "$root"
+echo "ok    $deb ($(du -h "$deb" | cut -f1), $(cat "$stage/BUILD.txt"))"

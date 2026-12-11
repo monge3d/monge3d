@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Monge3D contributors
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Usage: scripts/third-party-sources <out-dir>
+# Writes <out-dir>/monge3d-third-party-sources-<hash>.tar, the sources of the third-party components
+# the packages redistribute, and prints its path (decision 646). The archive is assembled on a bench
+# by scripts/in-container/third-party-sources.sh, whose network reaches the mirrors through the
+# bench's proxy, and comes back through .logs/third-party-sources/. <hash> changes only when a pin,
+# a patch or that script does.
+set -euo pipefail
+. "$(dirname "$0")/lib.sh"
+out="${1:?usage: scripts/third-party-sources <out-dir>}"
+mkdir -p "$out"
+"$REPO_ROOT/scripts/bench" -C "$REPO_ROOT" third-party-sources >&2
+tar="$(find "$REPO_ROOT/.logs/third-party-sources" -maxdepth 1 -name 'monge3d-third-party-sources-*.tar' -printf '%T@ %p\n' | sort -n | tail -n 1 | cut -d' ' -f2-)"
+[ -n "$tar" ] || die "the bench brought back no archive"
+cp "$tar" "$out/"
+realpath "$out/$(basename "$tar")"

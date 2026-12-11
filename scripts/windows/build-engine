@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Monge3D contributors
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Usage: scripts/windows/build-engine
+# Cross-compiles the engine for Windows x86_64 in the build-windows container,
+# under the machine's build lock, into build/win/out (in the build volume):
+# monge3d-engine.exe, monge3d-mesher.exe and the licences of what they contain. The first
+# run builds Open CASCADE, libslvs, zlib, Netgen, OpenBLAS and SuiteSparse and installs
+# nlohmann/json, Eigen and AMGCL into build/win/deps.
+set -euo pipefail
+. "$(dirname "$0")/../lib.sh"
+# This entry point is called directly, not through a gate that sets the lock.
+: "${MONGE3D_BUILD_LOCK:=$HOME/.config/atelier/etat/verrous/.build.lock}"
+export MONGE3D_BUILD_LOCK
+ensure_mountpoints
+with_lock compose_cmd --profile oneshot run --rm -T build-windows scripts/windows/build-engine.sh "$@"

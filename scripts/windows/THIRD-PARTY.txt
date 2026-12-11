@@ -1,0 +1,153 @@
+Monge3D engine, Windows x86_64 test build
+==========================================
+
+monge3d-engine.exe and monge3d-mesher.exe, the program that meshes solids for
+the simulation, are free software under the GNU Affero General Public License,
+version 3 or later (LICENSE.Monge3D.AGPL-3.0-or-later.txt). Their source, and
+the script that builds these executables (scripts/windows/build-engine), are
+part of the Monge3D source tree.
+
+The executables are linked statically and need no DLL besides those of
+Windows. They contain the following components, built from the sources pinned
+with their SHA-256 in scripts/windows/deps.lock (the mesher holds Open
+CASCADE, Netgen, zlib and the runtimes; the engine all the others):
+
+- Open CASCADE Technology 8.0.1, the modelling and data exchange toolkits, with
+  the patches of scripts/occt-patches/.
+  Copyright (c) Open CASCADE SAS. LGPL-2.1-only WITH OCCT-exception-1.0
+  (LICENSE.OpenCASCADE.LGPL-2.1.txt, LICENSE.OpenCASCADE.exception.txt).
+  https://dev.opencascade.org
+  Its complete source is the archive named in deps.lock; the rest of the
+  program's source is Monge3D's, so the executable can be relinked with a
+  modified Open CASCADE as the LGPL requires.
+
+- libslvs, the constraint solver of SolveSpace 3.1.
+  Copyright (c) Jonathan Westhues and the SolveSpace contributors.
+  GPL-3.0-or-later (LICENSE.libslvs.GPL-3.0-or-later.txt).
+  https://solvespace.com
+
+- Eigen 3.4.0, compiled into libslvs and the simulation's solver. MPL-2.0 (LICENSE.Eigen.MPL-2.0.txt,
+  LICENSE.Eigen.README.txt). https://eigen.tuxfamily.org
+
+- mimalloc 2.0.9, compiled into libslvs. Copyright (c) Microsoft Corporation,
+  Daan Leijen. MIT (LICENSE.mimalloc.MIT.txt).
+  https://github.com/microsoft/mimalloc
+
+- Netgen 6.2.2608, its meshing library nglib and ngcore, in the mesher.
+  Copyright (c) Joachim Schoeberl and the Netgen contributors. LGPL-2.1-only
+  (LICENSE.Netgen.LGPL-2.1.txt); its ngcore holds
+  moodycamel's ConcurrentQueue, Copyright (c) Cameron Desrochers, BSD-2-Clause
+  (its notice is in the source). https://ngsolve.org
+  As for Open CASCADE, its complete source is the archive named in deps.lock,
+  changed only by the three substitutions scripts/windows/build-engine.sh
+  makes before building it, so the mesher can be relinked with a modified
+  Netgen.
+
+- zlib 1.3.1, in the mesher. Copyright (c) Jean-loup Gailly and Mark Adler.
+  Zlib (LICENSE.zlib.Zlib.txt). https://zlib.net
+
+- SuiteSparse 7.6.1, the sparse Cholesky factorization of the simulation's
+  solver. Copyright (c) Timothy A. Davis and the SuiteSparse contributors.
+  CHOLMOD: its Check, Cholesky, Utility and Partition modules LGPL-2.1-or-later,
+  its MatrixOps, Modify and Supernodal modules GPL-2.0-or-later
+  (LICENSE.CHOLMOD.LGPL-2.1-or-later.GPL-2.0-or-later.txt); the METIS it
+  compiles in, Copyright (c) Regents of the University of Minnesota,
+  Apache-2.0 (LICENSE.CHOLMOD.METIS.Apache-2.0.txt); AMD, CAMD, COLAMD,
+  CCOLAMD and SuiteSparse_config BSD-3-Clause (LICENSE.SuiteSparse_*.txt).
+  https://people.engr.tamu.edu/davis/suitesparse.html
+
+- OpenBLAS 0.3.26, the BLAS and LAPACK CHOLMOD factors with, its LAPACK
+  compiled from the C translation of the reference LAPACK it ships. Copyright
+  (c) The OpenBLAS Project, and the University of Tennessee and others for
+  LAPACK. BSD-3-Clause (LICENSE.OpenBLAS.BSD-3-Clause.txt,
+  LICENSE.OpenBLAS.LAPACK.BSD-3-Clause.txt). https://www.openblas.net
+
+- AMGCL 1.4.3, the iterative solver of large models. Copyright (c) Denis
+  Demidov. MIT (LICENSE.AMGCL.MIT.txt). https://github.com/ddemidov/amgcl
+
+- JSON for Modern C++ 3.11.3. Copyright (c) Niels Lohmann. MIT
+  (LICENSE.nlohmann_json.MIT.txt). https://github.com/nlohmann/json
+
+- The mingw-w64 runtime (CRT and winpthreads) of Ubuntu 24.04's mingw-w64
+  packages: ZPL-2.1, MIT, BSD-3-Clause and public domain, detailed in
+  LICENSE.mingw-w64-runtime.txt.
+
+- The GCC 13 runtime libraries (libstdc++, libgcc) of Ubuntu 24.04's
+  gcc-mingw-w64: GPL-3.0-or-later WITH GCC-exception-3.1
+  (LICENSE.gcc-runtime.GPL-3.0-or-later.txt,
+  LICENSE.gcc-runtime.GCC-exception-3.1.txt, LICENSE.gcc-runtime.txt). The
+  exception allows distributing the combined program under its own terms.
+
+Monge3D desktop shell (Monge3D.exe on Windows, Monge3D on Linux)
+================================================================
+
+The window that shows Monge3D is Electron, used unmodified from its official
+release build pinned with its SHA-256 in scripts/windows/deps.lock (section
+"desktop shell runtime"); only its executable is renamed.
+
+- Electron. Copyright (c) Electron contributors, Copyright (c) 2013-2020
+  GitHub Inc. MIT (licenses/electron-LICENSE.txt). https://www.electronjs.org
+
+- Chromium and the components Electron ships with it (V8, Node.js, ICU,
+  FFmpeg, ANGLE, SwiftShader and others), each under its own licence, listed
+  with their full texts in licenses/chromium-LICENSES.html, the file Electron
+  publishes with every release. https://www.chromium.org
+
+- Pyodide 314.0.7, the Python interpreter of Python journals, shipped
+  unmodified in ui/pyodide/ from its npm package pinned in ui/pnpm-lock.yaml.
+  Copyright (c) Pyodide contributors. MPL-2.0 (licenses/ui/pyodide.txt); its
+  source is at https://github.com/pyodide/pyodide (tag 314.0.7). Its
+  pyodide.asm.wasm holds:
+  - CPython 3.14.2 and its standard library. Copyright (c) 2001 Python
+    Software Foundation, and the earlier holders its licence names. Python
+    Software Foundation License Version 2 (licenses/pyodide/CPython-PSF-2.0.txt,
+    licenses/pyodide/CPython-LICENSE.txt); the code CPython bundles (expat,
+    libffi, libmpdec, HACL*, mimalloc, zlib and others) with their notices in
+    licenses/pyodide/CPython-bundled-software.txt. https://www.python.org
+  - The runtime and C library of Emscripten 5.0.3, MIT
+    (licenses/pyodide/Emscripten-LICENSE.txt), its C library musl, MIT
+    (licenses/pyodide/musl-COPYRIGHT.txt). https://emscripten.org
+  - bzip2 1.0.6, Copyright (c) 1996-2010 Julian R Seward, bzip2 licence
+    (licenses/pyodide/bzip2-LICENSE.txt); liblzma of XZ Utils 5.2.2 and SQLite
+    3.39.0, both in the public domain.
+
+- numpy 2.4.6, which Python journals may import, the wheel of the Pyodide
+  314.0.7 distribution shipped unmodified in ui/pyodide/ (its SHA-256 that of
+  the package's pyodide-lock.json). Copyright (c) 2005-2025 NumPy Developers.
+  BSD-3-Clause, with parts under 0BSD, MIT, Zlib and CC0-1.0, each text inside
+  the wheel's numpy-2.4.6.dist-info/licenses. https://numpy.org
+
+Monge3D installer and file explorer thumbnails (monge3d-setup-x64.exe)
+======================================================================
+
+The installer installs the folder described above, with the thumbnail handler
+of .mprt files (monge3d-thumbnails-<version>.dll, Monge3D's own source, AGPL,
+linked statically with the mingw-w64 and GCC runtimes listed above; it decodes
+the picture with WIC, which is part of Windows).
+
+- NSIS 3.09, the Nullsoft Scriptable Install System of Ubuntu 24.04's nsis
+  package, a build tool: it runs on Linux and writes the installer. Its
+  installer stub, its plugins (System, UserInfo) and the uninstaller it writes
+  are inside monge3d-setup-x64.exe. Copyright (C) 1999-2023 Nullsoft and
+  Contributors. zlib/libpng licence; its LZMA decompression code is under the
+  CPL-1.0 with a special exception for NSIS installers.
+  https://nsis.sourceforge.io/License
+
+Source code
+===========
+
+The complete corresponding source of Monge3D, with the scripts that build these
+executables and the installer, is at https://monge3d.org/source.
+
+The sources of the third-party components the executables are built from (every
+archive pinned in scripts/windows/deps.lock, Open CASCADE with Monge3D's patches
+among them) are attached to each release, as
+monge3d-third-party-sources-<hash>.tar, at https://monge3d.org/releases.
+Electron publishes its source, and that of the Chromium and FFmpeg it is built
+from, at https://github.com/electron/electron under the tag of its version.
+
+Written offer: for at least three years from the date you received this
+program, anyone who holds a copy of it may ask for the complete corresponding
+source of Monge3D and of those components, on a durable physical medium for no
+more than the cost of making and sending it, or for download at no charge, by
+writing to contact@monge3d.org.

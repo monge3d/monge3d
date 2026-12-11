@@ -1,0 +1,112 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Monge3D contributors
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Usage: scripts/llm-eval [--bench b [-C worktree]] [--cases a,b | --tier 1|2|3|all] [--runs n] [--route coding|chat]
+#                         [--model m] [--format openai|anthropic] [--max-calls n] [--fake]
+# Runs the Assistant's evaluation (scripts/in-container/llm-eval.sh) in the toolchain container under the
+# machine's build lock; records and a summary under .logs/llm-eval/.
+#   --fake               the scripted model of each case: no endpoint, the runner itself checked.
+#   --bench b            on build bench b by `scripts/remote llm-eval`, the endpoint reached from there (by default
+#                        https://$MONGE3D_LLM_HOST/<route>, the first model it lists); only .logs/llm-eval/ comes back,
+#                        into that of the checkout run. -C plays another checkout, a commit by way of a worktree:
+#                          git worktree add --detach .claude/worktrees/eval <commit>
+#                          scripts/llm-eval --bench <bench> -C .claude/worktrees/eval --route coding --runs 3
+#                        On a slow uplink set MONGE3D_REMOTE_NO_SEND=1: an image that differs there stops the run.
+#   --tier t             the cases of tier 1 (the default), 2 (longer parts, edits of a part, vague requests, a
+#                        selection, a request to refuse), 3 (the other workshops: imported bodies, surfaces,
+#                        curves, an assembly) or all; --cases names cases of any tier.
+#   --runs n             each case n times; the summary adds per case the passes out of n and the mean ratio
+#                        of checks, then a total per tier when the run spans several, and a total.
+#   MONGE3D_LLM_URL set  that endpoint (MONGE3D_LLM_FORMAT, MONGE3D_LLM_MODEL, MONGE3D_LLM_KEY); it must be
+#                        reachable from the container's network.
+#   otherwise            MONGE3D_LLM_HOST through a bench's reverse tunnel (MONGE3D_LLM_BENCH_PORT on loopback): an ssh local forward and
+#                        ui/dev/llmEval/relay.py on a Unix socket under .logs/llm-eval/, both stopped at the end.
+#                        Without --model the first model the endpoint lists. --route, else a model whose name
+#                        holds "chat" goes to /chat, any other to /coding.
+set -euo pipefail
+. "$(dirname "$0")/lib.sh"
+export MONGE3D_BUILD_LOCK="${MONGE3D_BUILD_LOCK:-$HOME/.config/atelier/etat/verrous/.build.lock}"
+
+# The endpoint and the tunnel to it are private settings, kept out of the repository.
+settings="$HOME/.config/monge3d/llm-eval.env"
+# shellcheck source=/dev/null
+[ -f "$settings" ] && . "$settings"
+LLM_HOST="${MONGE3D_LLM_HOST:-}"
+BENCH="${MONGE3D_LLM_BENCH:-}"
+BENCH_PORT="${MONGE3D_LLM_BENCH_PORT:-}"
+BENCH_KEY="${MONGE3D_LLM_BENCH_KEY:-}"
+BENCH_KNOWN_HOSTS=$HOME/.config/monge3d/remote/known_hosts.benches
+
+tier="" cases="" model="${MONGE3D_LLM_MODEL:-}" format="${MONGE3D_LLM_FORMAT:-}" calls="" fake=0 bench="" route="" target="" runs=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --cases) cases="$2"; shift 2 ;;
+    --tier) tier="$2"; shift 2 ;;
+    --model) model="$2"; shift 2 ;;
+    --format) format="$2"; shift 2 ;;
+    --max-calls) calls="$2"; shift 2 ;;
+    --fake) fake=1; shift ;;
+    --bench) bench="$2"; shift 2 ;;
+    -C) target="$2"; shift 2 ;;
+    --runs) runs="$2"; shift 2 ;;
+    --route) route="$2"; shift 2 ;;
+    *) die "unknown argument $1 (see the head of $0)" 2 ;;
+  esac
+done
+
+url="${MONGE3D_LLM_URL:-}" socket="" ssh_pid="" relay_pid="" run=""
+case "$route" in ""|coding|chat) ;; *) die "--route is coding or chat" 2 ;; esac
+case "$tier" in ""|1|2|3|all) ;; *) die "--tier is 1, 2, 3 or all" 2 ;; esac
+if [ -z "$route" ]; then
+  route=coding
+  case "$model" in *chat*) route=chat ;; esac
+fi
+[ -z "$target" ] || [ -n "$bench" ] || die "-C goes with --bench" 2
+
+if [ -n "$bench" ]; then
+  [ "$fake" = 1 ] || [ -n "$url" ] || [ -n "$LLM_HOST" ] || die "no endpoint: set MONGE3D_LLM_URL or MONGE3D_LLM_HOST" 2
+  [ "$fake" = 1 ] || url="${url:-https://$LLM_HOST/$route}"
+  export MONGE3D_LLM_FAKE="$fake" MONGE3D_LLM_CASES="$cases" MONGE3D_LLM_TIER="$tier" MONGE3D_LLM_MAX_CALLS="$calls" MONGE3D_LLM_URL="$url" \
+    MONGE3D_LLM_FORMAT="${format:-anthropic}" MONGE3D_LLM_MODEL="$model" MONGE3D_LLM_RUNS="$runs"
+  exec "$REPO_ROOT/scripts/remote" --bench "$bench" -C "${target:-$REPO_ROOT}" llm-eval
+fi
+cleanup() {
+  [ -z "$relay_pid" ] || kill "$relay_pid" 2>/dev/null || true
+  [ -z "$ssh_pid" ] || kill "$ssh_pid" 2>/dev/null || true
+  [ -z "$run" ] || rm -rf "$run"
+}
+trap cleanup EXIT
+
+if [ "$fake" = 0 ] && [ -z "$url" ]; then
+  [ -n "$LLM_HOST" ] && [ -n "$BENCH" ] && [ -n "$BENCH_PORT" ] && [ -n "$BENCH_KEY" ] \
+    || die "no endpoint: set MONGE3D_LLM_URL, or MONGE3D_LLM_HOST and the MONGE3D_LLM_BENCH* tunnel settings" 2
+  (exec 3<>"/dev/tcp/127.0.0.1/$BENCH_PORT") 2>/dev/null || die "the bench's tunnel is closed (nothing listens on 127.0.0.1:$BENCH_PORT)" 5
+  mkdir -p "$REPO_ROOT/.logs/llm-eval"
+  run=$(mktemp -d "$REPO_ROOT/.logs/llm-eval/relay.XXXXXX")
+  chmod 700 "$run"
+  forward=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+  ssh -N -i "$BENCH_KEY" -p "$BENCH_PORT" -o UserKnownHostsFile="$BENCH_KNOWN_HOSTS" \
+    -o BatchMode=yes -o ExitOnForwardFailure=yes -o ConnectTimeout=15 -o ServerAliveInterval=30 \
+    -L "127.0.0.1:$forward:$LLM_HOST:443" "$BENCH" 2>"$run/ssh.log" &
+  ssh_pid=$!
+  python3 -I "$REPO_ROOT/ui/dev/llmEval/relay.py" "$LLM_HOST" "$forward" "$run/relay.sock" 2>"$run/relay.log" &
+  relay_pid=$!
+  listed=""
+  for _ in $(seq 40); do
+    kill -0 "$ssh_pid" 2>/dev/null || die "the bench refused the connection: $(tail -n 1 "$run/ssh.log")" 5
+    if [ -S "$run/relay.sock" ] && listed=$(curl -fsS -m 20 --unix-socket "$run/relay.sock" "http://relay/$route/v1/models" 2>/dev/null); then break; fi
+    sleep 0.5
+  done
+  [ -n "$listed" ] || die "the endpoint does not answer at /$route/v1/models" 5
+  [ -n "$model" ] || model=$(printf '%s' "$listed" | python3 -I -c 'import json, sys; print(json.load(sys.stdin)["data"][0]["id"])')
+  format="${format:-anthropic}"
+  url="http://relay/$route"
+  socket="/work/${run#"$REPO_ROOT"/}/relay.sock"
+  echo "llm-eval: model $model, format $format, through $route" >&2
+fi
+
+flags=(-e MONGE3D_LLM_FAKE="$fake" -e MONGE3D_LLM_CASES="$cases" -e MONGE3D_LLM_TIER="$tier" -e MONGE3D_LLM_MAX_CALLS="$calls" -e MONGE3D_LLM_RUNS="$runs")
+[ "$fake" = 1 ] || flags+=(-e MONGE3D_LLM_URL="$url" -e MONGE3D_LLM_FORMAT="${format:-openai}" -e MONGE3D_LLM_MODEL="$model" -e MONGE3D_LLM_SOCKET="$socket" -e MONGE3D_LLM_KEY)
+ensure_mountpoints
+with_lock compose_cmd --profile oneshot run --rm -T "${flags[@]}" build scripts/in-container/llm-eval.sh

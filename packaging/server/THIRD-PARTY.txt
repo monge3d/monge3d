@@ -1,0 +1,121 @@
+Monge3D server image
+====================
+
+Monge3D is free software under the GNU Affero General Public License, version 3
+or later (/opt/monge3d/licenses/AGPL-3.0-or-later.txt). Its source, and the
+recipe of this image (docker/Dockerfile.server), are part of the Monge3D source
+tree. All the licence texts named below are in /opt/monge3d/licenses/.
+
+Base system
+===========
+
+The image is Ubuntu 24.04 (ubuntu:24.04) with the Ubuntu packages that hold the
+shared libraries the engine, the mesher and Node.js load, installed unmodified
+by apt. Each keeps its copyright and licence texts in
+/usr/share/doc/<package>/copyright; the list of them, with their versions and
+source packages, is system-packages.txt. Among them:
+
+- libslvs, the constraint solver of SolveSpace (libslvs1). GPL-3.0-or-later.
+- SuiteSparse (libcholmod5 and the orderings it loads), the sparse Cholesky
+  factorization of the simulation's solver: CHOLMOD partly LGPL-2.1-or-later,
+  partly GPL-2.0-or-later; AMD, CAMD, COLAMD, CCOLAMD BSD-3-Clause; METIS
+  Apache-2.0.
+- OpenBLAS (libopenblas0), the BLAS and LAPACK CHOLMOD factors with.
+  BSD-3-Clause.
+- The GCC runtime libraries (libstdc++6, libgcc-s1, libgomp1):
+  GPL-3.0-or-later WITH GCC-exception-3.1.
+
+Monge3D engine (/opt/monge3d/engine)
+====================================
+
+The engine and the mesher carry two libraries, built from the archives pinned
+in scripts/windows/deps.lock (with the patches of scripts/occt-patches/) and
+installed in /opt/monge3d/engine/lib:
+
+- Open CASCADE Technology 8.0.1, the modelling and data exchange toolkits.
+  Copyright (c) Open CASCADE SAS. LGPL-2.1-only WITH OCCT-exception-1.0
+  (OpenCASCADE.LGPL-2.1.txt, OpenCASCADE.exception.txt).
+  https://dev.opencascade.org
+
+- Netgen 6.2.2608, its meshing library nglib and ngcore, linked by the mesher.
+  Copyright (c) Joachim Schoeberl and the Netgen contributors. LGPL-2.1-only
+  (Netgen.LGPL-2.1.txt). https://ngsolve.org
+
+They are shared libraries: each can be replaced by a modified build of the
+same version, as the LGPL requires.
+
+Compiled into the engine, from the Ubuntu 24.04 packages of the build stage
+(their Debian copyright files are <package>.copyright.txt):
+
+- JSON for Modern C++ (nlohmann-json3-dev), header only. Copyright (c) Niels
+  Lohmann. MIT. https://github.com/nlohmann/json
+- Eigen (libeigen3-dev), header only. MPL-2.0 (MPL-2.0.txt).
+  https://eigen.tuxfamily.org
+- AMGCL (libamgcl-dev), the iterative solver of large models, header only.
+  Copyright (c) Denis Demidov. MIT. https://github.com/ddemidov/amgcl
+- Spectra (libspectra-dev), the eigenvalue solver of modal analysis, header
+  only. Copyright (c) Yixuan Qiu. MPL-2.0. https://spectralib.org
+- osifont, the font of drawings. GPL-3.0-only with the font exception
+  (GPL-3.0-only.txt, Font-exception-2.0.txt).
+- Liberation Sans 2.1.5 (regular), the font of the texts of a part. Digitized
+  data copyright (c) 2010 Google Corporation, copyright (c) 2012 Red Hat, Inc.
+  SIL Open Font License 1.1 (LiberationSans-OFL-1.1.txt).
+
+Server (/opt/monge3d/main.mjs, /usr/local/bin/node)
+===================================================
+
+- Node.js 24.21.0, the official Linux x64 build, unmodified. MIT, with the
+  licences of the components it bundles (V8, OpenSSL, ICU, libuv and others),
+  all in node-LICENSE.txt. https://nodejs.org
+- main.mjs is Monge3D's own code, bundled into one file.
+
+Monge3D interface (/opt/monge3d/ui)
+===================================
+
+The interface is Monge3D's own code with the JavaScript libraries it bundles,
+each with its licence text in ui/, and the IBM Plex fonts under the SIL Open
+Font License 1.1 (OFL-1.1.txt). The environment images in hdri/ are HDR
+photographs from Poly Haven (https://polyhaven.com), CC0-1.0, with thumbnails
+made from them.
+
+- Pyodide 314.0.7, the Python interpreter of Python journals, shipped
+  unmodified in ui/pyodide/ from its npm package pinned in ui/pnpm-lock.yaml.
+  Copyright (c) Pyodide contributors. MPL-2.0 (ui/pyodide.txt); its source is
+  at https://github.com/pyodide/pyodide (tag 314.0.7). Its pyodide.asm.wasm
+  holds:
+  - CPython 3.14.2 and its standard library. Copyright (c) 2001 Python
+    Software Foundation, and the earlier holders its licence names. Python
+    Software Foundation License Version 2 (pyodide/CPython-PSF-2.0.txt,
+    pyodide/CPython-LICENSE.txt); the code CPython bundles (expat, libffi,
+    libmpdec, HACL*, mimalloc, zlib and others) with their notices in
+    pyodide/CPython-bundled-software.txt. https://www.python.org
+  - The runtime of Emscripten 5.0.3, MIT (pyodide/Emscripten-LICENSE.txt), its
+    C library musl, MIT (pyodide/musl-COPYRIGHT.txt). https://emscripten.org
+  - bzip2 1.0.6, Copyright (c) 1996-2010 Julian R Seward, bzip2 licence
+    (pyodide/bzip2-LICENSE.txt); liblzma of XZ Utils 5.2.2 and SQLite 3.39.0,
+    both in the public domain.
+
+- numpy 2.4.6, which Python journals may import, the wheel of the Pyodide
+  314.0.7 distribution shipped unmodified in ui/pyodide/. Copyright (c)
+  2005-2025 NumPy Developers. BSD-3-Clause, with parts under 0BSD, MIT, Zlib
+  and CC0-1.0, each text inside the wheel's numpy-2.4.6.dist-info/licenses.
+  https://numpy.org
+
+Source code
+===========
+
+The complete corresponding source of Monge3D, with the recipe of this image, is
+at https://monge3d.org/source. Anyone who uses a modified Monge3D through a
+network must be offered the source of that version (AGPL-3.0, section 13).
+
+The sources of Open CASCADE with Monge3D's patches and of Netgen, as pinned,
+are attached to each release, as monge3d-third-party-sources-<hash>.tar, at
+https://monge3d.org/releases. The Ubuntu packages of the base system are
+unmodified: their sources are those Ubuntu publishes for the versions listed in
+system-packages.txt (apt-get source, or https://launchpad.net/ubuntu/+source/<source package>).
+
+Written offer: for at least three years from the date you received this
+image, anyone who holds a copy of it may ask for the complete corresponding
+source of Monge3D and of the components above, the Ubuntu packages included,
+on a durable physical medium for no more than the cost of making and sending
+it, or for download at no charge, by writing to contact@monge3d.org.

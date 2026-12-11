@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Monge3D contributors
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Usage: scripts/server/context <checkout>
+# Writes to stdout the build context of docker/Dockerfile.server as a tar: the files git knows (or
+# does not ignore) under the `!` lines of docker/Dockerfile.server.dockerignore, and the
+# Dockerfile. The tar depends on their contents only, so that its digest says when the image must
+# be built again. Patterns other than plain paths in those lines are not understood.
+set -euo pipefail
+cd "$1"
+mapfile -t paths < <(sed -n 's|^!\(.*\)$|\1|p' docker/Dockerfile.server.dockerignore | sed 's|/$||')
+{
+  printf '%s\0' docker/Dockerfile.server
+  git ls-files -co --exclude-standard -z -- "${paths[@]}"
+  if [ -f .build-info.json ]; then printf '%s\0' .build-info.json; fi
+} | while IFS= read -r -d '' f; do if [ -f "$f" ]; then printf '%s\0' "$f"; fi; done \
+  | tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner --null -T - -cf -

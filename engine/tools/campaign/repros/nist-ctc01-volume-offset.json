@@ -1,0 +1,27 @@
+{
+ "file": "nist/nist_ctc_01_asme1_rd-geometry",
+ "seed": 1,
+ "engine": "0.0.1",
+ "failure": {
+  "status": "volume",
+  "message": "volume changed by 4 of the first-order change"
+ },
+ "original": 2,
+ "chain": [
+  {
+   "label": "offsetRegion -1 on plane",
+   "type": "offsetRegion",
+   "params": {
+    "faces": [
+     "imported:1#47"
+    ],
+    "distance": -1
+   },
+   "expected": -3750,
+   "planar": true,
+   "area": 3750,
+   "face": "imported:1#47",
+   "body": "1"
+  }
+ ]
+}

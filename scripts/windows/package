@@ -1,0 +1,103 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Monge3D contributors
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Usage: scripts/windows/package [--stage-only]
+# Assembles build/win/monge3d-windows-x64.zip, a folder to extract and run, and the installer
+# build/win/monge3d-setup-x64.exe (packaging/windows/installer.nsi): the desktop shell laid out
+# by scripts/desktop/stage.sh (Electron pinned in deps.lock, the interface built by vite) and the
+# engine and its mesher cross-compiled into build/win/out/, with the thumbnail handler in build/win/shell/. Runs
+# itself in the toolchain container. --stage-only stops at the unpacked folder
+# build/win/stage/Monge3D/ and does not need the Windows engine.
+set -euo pipefail
+here="$(cd "$(dirname "$0")" && pwd)"
+repo="$(cd "$here/../.." && pwd)"
+if [ "$repo" != /work ]; then
+  . "$repo/scripts/lib.sh"
+  "$repo/scripts/build-info" "$repo" >/dev/null
+  run_build scripts/windows/package "$@"
+  exit
+fi
+
+stage_only=0
+[ "${1:-}" = --stage-only ] && stage_only=1
+die() { printf 'error: %s\n' "$1" >&2; exit 1; }
+
+win=/work/build/win
+engine_dir=$win/out
+stage=$win/stage/Monge3D
+# `scripts/remote windows` fetches the archive and the installer under these names.
+archive=$win/monge3d-windows-x64.zip
+setup=$win/monge3d-setup-x64.exe
+
+if [ "$stage_only" = 0 ]; then
+  [ -f "$engine_dir/monge3d-engine.exe" ] ||
+    die "no Windows engine: $engine_dir/monge3d-engine.exe is missing; cross-compile the engine first (or pass --stage-only)"
+  [ -f "$engine_dir/monge3d-mesher.exe" ] ||
+    die "no Windows mesher: $engine_dir/monge3d-mesher.exe is missing; cross-compile the engine again"
+  [ -f "$win/shell/monge3d-thumbnails.dll" ] ||
+    die "no thumbnail handler: $win/shell/monge3d-thumbnails.dll is missing; cross-compile the engine again"
+fi
+
+/work/scripts/desktop/stage.sh win32-x64 "$stage"
+# Windows tools expect CRLF in Notepad.
+sed 's/\r*$/\r/' /work/packaging/windows/LISEZMOI.txt >"$stage/LISEZMOI.txt"
+
+if [ "$stage_only" = 1 ]; then
+  echo "staged $stage (no engine, no archive)"
+  exit 0
+fi
+
+# Beside the engine, not beside Monge3D.exe: its DLLs and Electron's stay apart.
+# The mesher beside the engine, where the engine looks for it.
+cp "$engine_dir/monge3d-engine.exe" "$engine_dir/monge3d-mesher.exe" "$stage/resources/app/engine/"
+find "$engine_dir" -maxdepth 1 -type f -iname '*.dll' -exec cp {} "$stage/resources/app/engine/" \;
+# Licence texts the engine build leaves next to the binary (Open CASCADE, compiler runtime).
+mkdir -p "$stage/licenses/engine"
+find "$engine_dir" -maxdepth 2 -type f \( -iname '*licen[cs]e*' -o -iname '*copying*' \) -exec cp {} "$stage/licenses/engine/" \;
+[ -n "$(ls -A "$stage/licenses/engine")" ] || echo "warning: no licence text found for the engine and its DLLs in $engine_dir" >&2
+
+/work/scripts/desktop/fuses.sh "$stage"
+
+rm -f "$archive"
+python3 -I -c '
+import os, sys, zipfile
+root, archive = sys.argv[1], sys.argv[2]
+base = os.path.dirname(root)
+with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
+    for directory, _, files in sorted(os.walk(root)):
+        for name in sorted(files):
+            path = os.path.join(directory, name)
+            z.write(path, os.path.relpath(path, base))
+' "$stage" "$archive"
+echo "ok    $archive ($(du -h "$archive" | cut -f1), $(tr -d '\r' <"$stage/BUILD.txt"))"
+
+# The installer installs the same folder, with the thumbnail handler beside it (decision 232).
+thumbnails=$win/shell/monge3d-thumbnails.dll
+nsis=$win/installer
+rm -rf "$nsis" "$setup"
+mkdir -p "$nsis"
+sed 's/\r*$/\r/' "$stage/licenses/Monge3D-AGPL-3.0-or-later.txt" >"$nsis/LICENSE.txt"
+# NSIS reads `$` as a variable and `"` as the end of a string: no such name may be in the stage.
+if (cd "$stage" && find . -name '*[$"]*' | grep . >/dev/null); then die "a file name of the stage holds \$ or \""; fi
+{
+  (cd "$stage" && find . -type f | LC_ALL=C sort | sed 's|^\./||; s|/|\\|g') | while IFS= read -r file; do
+    printf 'Delete "$INSTDIR\\%s"\n' "$file"
+  done
+  (cd "$stage" && find . -mindepth 1 -type d | LC_ALL=C sort -r | sed 's|^\./||; s|/|\\|g') | while IFS= read -r dir; do
+    printf 'RMDir "$INSTDIR\\%s"\n' "$dir"
+  done
+} >"$nsis/remove.nsh"
+# A release is YYYY.WW or YYYY.WW.N (decision 640), its four-part version YYYY.WW.N.0; a
+# development build is 0.0.<build number>, 0.0.<build number>.0.
+version="$(jq -r '.version // "0.0.\(.number)"' /work/.build-info.json)"
+IFS=. read -r v1 v2 v3 <<<"$version"
+version4="$((10#$v1)).$((10#$v2)).$((10#${v3:-0})).0"
+size_kb=$(( $(du -sk "$stage" | cut -f1) + $(du -sk "$thumbnails" | cut -f1) ))
+makensis -V2 -INPUTCHARSET UTF8 \
+  -DVERSION="$version" -DVERSION4="$version4" \
+  -DSTAGE="$stage" -DTHUMBNAILS="$thumbnails" -DLICENSE="$nsis/LICENSE.txt" \
+  -DREMOVE="$nsis/remove.nsh" -DSIZE_KB="$size_kb" -DOUTFILE="$setup" \
+  /work/packaging/windows/installer.nsi >"$nsis/makensis.log" 2>&1 ||
+  { tail -n 30 "$nsis/makensis.log"; die "makensis failed"; }
+echo "ok    $setup ($(du -h "$setup" | cut -f1))"

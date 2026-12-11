@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Monge3D contributors
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Usage: scripts/mesh-spike [extra.step ...]  (or --parts [dir]: the STEP campaign test parts, decision 415)
+# Meshes the spike corpus with Netgen in the toolchain container: the generated parts, the
+# STEP fixtures of the repository, and any file given. Writes .logs/mesh-spike.jsonl (one
+# line per solid) and .logs/mesh-spike.txt (the summary table).
+set -euo pipefail
+. "$(dirname "$0")/lib.sh"
+run_build scripts/in-container/mesh-spike.sh "$@"

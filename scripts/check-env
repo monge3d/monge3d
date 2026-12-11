@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Monge3D contributors
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Usage: scripts/check-env
+# Verifies the isolation guarantees of the development environment against the
+# running system, not against compose.yaml. The dev server must be up.
+set -uo pipefail
+. "$(dirname "$0")/lib.sh"
+
+failures=0
+check() {
+  local label="$1" expected="$2" actual="$3"
+  if [ "$expected" = "$actual" ]; then
+    printf 'ok    %-34s %s\n' "$label" "$actual"
+  else
+    printf 'FAIL  %-34s expected %s, got %s\n' "$label" "$expected" "$actual"
+    failures=$((failures + 1))
+  fi
+}
+
+dev="$(compose_cmd ps -q dev)"
+[ -n "$dev" ] || die "the dev service is not running; start it with scripts/up"
+field() { docker inspect "$dev" --format "$1"; }
+
+check "dev: user"                 "1000:1000"  "$(field '{{.Config.User}}')"
+check "dev: privileged"           "false"      "$(field '{{.HostConfig.Privileged}}')"
+check "dev: dropped capabilities" "[ALL]"      "$(field '{{.HostConfig.CapDrop}}')"
+check "dev: no-new-privileges"    "[no-new-privileges:true]" "$(field '{{.HostConfig.SecurityOpt}}')"
+check "dev: memory limit (bytes)" "2147483648" "$(field '{{.HostConfig.Memory}}')"
+check "dev: swap allowance"       "2147483648" "$(field '{{.HostConfig.MemorySwap}}')"
+check "dev: cpu limit (nano)"     "1000000000" "$(field '{{.HostConfig.NanoCpus}}')"
+check "dev: published ports"      "127.0.0.1:5173" \
+  "$(field '{{range $p, $b := .NetworkSettings.Ports}}{{range $b}}{{.HostIp}}:{{.HostPort}} {{end}}{{end}}' | xargs)"
+check "dev: networks"             "${PROJECT_SLUG}_default" "$(field '{{range $n, $_ := .NetworkSettings.Networks}}{{$n}} {{end}}' | xargs)"
+check "dev: docker socket mounted" "no" \
+  "$(field '{{range .Mounts}}{{.Source}} {{end}}' | grep -q docker.sock && echo yes || echo no)"
+served="$(cd "$REPO_ROOT" && realpath "$(compose_cmd config --format json | jq -r '.services.dev.volumes[] | select(.target == "/work") | .source')")"
+check "dev: host paths mounted"   "$served" \
+  "$(field '{{range .Mounts}}{{if eq .Type "bind"}}{{.Source}} {{end}}{{end}}' | xargs)"
+
+inside() { compose_cmd --profile oneshot run --rm -T build "$@" 2>/dev/null; }
+check "build: effective uid"      "1000"       "$(inside id -u)"
+check "build: effective caps"     "0000000000000000" "$(inside awk '/CapEff/ {print $2}' /proc/self/status)"
+check "build: memory.max (bytes)" "6442450944" "$(inside cat /sys/fs/cgroup/memory.max)"
+check "build: swap.max (bytes)"   "0"          "$(inside cat /sys/fs/cgroup/memory.swap.max)"
+check "build: cpu.max"            "300000 100000" "$(inside cat /sys/fs/cgroup/cpu.max)"
+
+probe="$REPO_ROOT/.logs/.ownership-probe"
+inside touch /work/.logs/.ownership-probe
+check "files created belong to caller" "$(id -u):$(id -g)" "$(stat -c '%u:%g' "$probe" 2>/dev/null)"
+rm -f "$probe"
+
+check "UI answers on loopback"    "200" "$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 http://127.0.0.1:5173/)"
+
+# The second build machine comes and goes: being away is reported, not failed.
+if [ -r "$HOME/.config/monge3d/remote/env" ]; then
+  check "remote client: uid"      "1000" "$(docker run --rm local/monge3d-remote:latest id -u 2>/dev/null)"
+  if "$REPO_ROOT/scripts/remote" status >/dev/null 2>&1; then
+    printf 'info  %-34s %s\n' "second build machine" "reachable"
+  else
+    printf 'info  %-34s %s\n' "second build machine" "unreachable"
+  fi
+fi
+
+[ "$failures" -eq 0 ] && echo "environment: all checks passed" || { echo "environment: $failures check(s) failed"; exit 1; }

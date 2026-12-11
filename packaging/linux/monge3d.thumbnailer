@@ -1,0 +1,6 @@
+# SPDX-FileCopyrightText: 2026 Monge3D contributors
+# SPDX-License-Identifier: AGPL-3.0-or-later
+[Thumbnailer Entry]
+TryExec=monge3d-thumbnailer
+Exec=monge3d-thumbnailer %i %o %s
+MimeType=application/x-monge3d-part;

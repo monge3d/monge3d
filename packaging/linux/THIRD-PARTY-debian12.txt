@@ -1,0 +1,159 @@
+Monge3D for Debian and Ubuntu, package monge3d
+===============================================
+
+Monge3D is free software under the GNU Affero General Public License, version 3
+or later (licenses/Monge3D-AGPL-3.0-or-later.txt). Its source, and the scripts
+that build this package (scripts/linux/build-debian12.sh, scripts/linux/package,
+docker/Dockerfile.debian12), are part of the Monge3D source tree.
+
+Monge3D engine (resources/app/engine/monge3d-engine)
+====================================================
+
+The engine and the mesher carry two libraries, built from the archives pinned
+in scripts/windows/deps.lock (with the patches of scripts/occt-patches/) and
+installed in resources/app/engine/lib:
+
+- Open CASCADE Technology 8.0.1, the modelling and data exchange toolkits.
+  Copyright (c) Open CASCADE SAS. LGPL-2.1-only WITH OCCT-exception-1.0
+  (licenses/OpenCASCADE.LGPL-2.1.txt, licenses/OpenCASCADE.exception.txt).
+  https://dev.opencascade.org
+
+- Netgen 6.2.2608, its meshing library nglib and ngcore, linked by
+  resources/app/engine/monge3d-mesher. Copyright (c) Joachim Schoeberl and the
+  Netgen contributors. LGPL-2.1-only (licenses/Netgen.LGPL-2.1.txt).
+  https://ngsolve.org
+
+They are shared libraries: each can be replaced by a modified build of the
+same version, as the LGPL requires.
+
+Built on Debian 12, the package also carries, in the same folder, libraries
+of Debian 12 that later releases name differently or lack. Each comes with the
+copyright file of its Debian package (licenses/<package>.copyright.txt) and the
+licence texts that file names (licenses/common-licenses-*.txt):
+
+- libslvs, the constraint solver of SolveSpace 3.1 (Debian package libslvs1,
+  3.1+ds1-3). Copyright (c) Jonathan Westhues and the SolveSpace contributors.
+  GPL-3.0-or-later. https://solvespace.com
+  Debian compiles into it the mimalloc allocator SolveSpace bundles,
+  Copyright (c) 2018-2021 Microsoft Research, Daan Leijen, MIT (its text in
+  licenses/libslvs1.copyright.txt).
+
+- SuiteSparse 5.12.0 (Debian source package suitesparse 1:5.12.0+dfsg-2: libcholmod3, libamd2, libcamd2, libccolamd2, libcolamd2,
+  libsuitesparseconfig5), the sparse Cholesky factorization of the
+  simulation's solver. Copyright (c) Timothy A. Davis and the SuiteSparse
+  contributors. CHOLMOD: its Check, Cholesky, Utility and Partition modules
+  LGPL-2.1-or-later, its MatrixOps, Modify and Supernodal modules
+  GPL-2.0-or-later; AMD, CAMD, COLAMD, CCOLAMD and SuiteSparse_config
+  BSD-3-Clause. https://people.engr.tamu.edu/davis/suitesparse.html
+
+- METIS 5.1.0 (libmetis5, Debian 5.1.0.dfsg-7), the graph partitioning CHOLMOD orders with.
+  Copyright (c) Regents of the University of Minnesota. Apache-2.0.
+  https://github.com/KarypisLab/METIS
+
+They are shared libraries under their sonames, replaceable as their licences
+allow.
+
+The engine is otherwise linked dynamically against libraries of the system,
+installed as the packages this one depends on; their copyright and licence
+texts are in /usr/share/doc/<package>/copyright. Among them:
+
+- OpenBLAS (libopenblas0), the BLAS and LAPACK CHOLMOD factors with.
+  Copyright (c) The OpenBLAS Project. BSD-3-Clause. https://www.openblas.net
+
+- The GCC runtime libraries (libstdc++6, libgcc-s1, libgomp1):
+  GPL-3.0-or-later WITH GCC-exception-3.1.
+
+Compiled into the engine:
+
+- JSON for Modern C++ 3.11.2, from Debian's nlohmann-json3-dev, header only.
+  Copyright (c) Niels Lohmann. MIT (licenses/nlohmann-json3-dev.copyright.txt).
+  https://github.com/nlohmann/json
+
+- AMGCL 1.4.3, the iterative solver of large models, header only, pinned with
+  its SHA-256 in docker/Dockerfile.debian12. Copyright (c) Denis Demidov. MIT
+  (licenses/AMGCL-MIT.txt). https://github.com/ddemidov/amgcl
+
+- Eigen 3.4.0, the linear algebra of the simulation, from Debian's
+  libeigen3-dev, header only. Copyright (c) Eigen contributors. MPL-2.0
+  (licenses/Eigen-MPL-2.0.txt, licenses/libeigen3-dev.copyright.txt).
+  https://eigen.tuxfamily.org
+
+- osifont, the font of drawings, embedded so that exported PDF files carry it.
+  GPL-3.0-only with the font exception (licenses/osifont-GPL-3.0-only.txt,
+  licenses/osifont-Font-exception-2.0.txt).
+
+- Liberation Sans 2.1.5 (regular), the font of the texts of a part, embedded so
+  that a text draws the same glyphs on every machine. Digitized data copyright
+  (c) 2010 Google Corporation, copyright (c) 2012 Red Hat, Inc. SIL Open Font
+  License 1.1 (licenses/LiberationSans-OFL-1.1.txt).
+  https://github.com/liberationfonts/liberation-fonts
+
+Monge3D interface (resources/app/ui)
+====================================
+
+The interface is Monge3D's own code with the JavaScript libraries it bundles,
+each with its licence text in licenses/ui/, and the IBM Plex fonts under the
+SIL Open Font License 1.1 (licenses/ibm-plex-OFL-1.1.txt). The environment
+images in hdri/ are HDR photographs from Poly Haven (https://polyhaven.com),
+CC0-1.0 (https://polyhaven.com/license), with thumbnails made from them.
+
+- Pyodide 314.0.7, the Python interpreter of Python journals, shipped
+  unmodified in resources/app/ui/pyodide/ from its npm package pinned in
+  ui/pnpm-lock.yaml. Copyright (c) Pyodide contributors. MPL-2.0
+  (licenses/ui/pyodide.txt); its source is at https://github.com/pyodide/pyodide
+  (tag 314.0.7). Its pyodide.asm.wasm holds:
+  - CPython 3.14.2 and its standard library. Copyright (c) 2001 Python
+    Software Foundation, and the earlier holders its licence names. Python
+    Software Foundation License Version 2 (licenses/pyodide/CPython-PSF-2.0.txt,
+    licenses/pyodide/CPython-LICENSE.txt); the code CPython bundles (expat,
+    libffi, libmpdec, HACL*, mimalloc, zlib and others) with their notices in
+    licenses/pyodide/CPython-bundled-software.txt. https://www.python.org
+  - The runtime and C library of Emscripten 5.0.3, MIT
+    (licenses/pyodide/Emscripten-LICENSE.txt), its C library musl, MIT
+    (licenses/pyodide/musl-COPYRIGHT.txt). https://emscripten.org
+  - bzip2 1.0.6, Copyright (c) 1996-2010 Julian R Seward, bzip2 licence
+    (licenses/pyodide/bzip2-LICENSE.txt); liblzma of XZ Utils 5.2.2 and SQLite
+    3.39.0, both in the public domain.
+
+- numpy 2.4.6, which Python journals may import, the wheel of the Pyodide
+  314.0.7 distribution shipped unmodified in resources/app/ui/pyodide/ (its
+  SHA-256 that of the package's pyodide-lock.json). Copyright (c) 2005-2025
+  NumPy Developers. BSD-3-Clause, with parts under 0BSD, MIT, Zlib and
+  CC0-1.0, each text inside the wheel's numpy-2.4.6.dist-info/licenses.
+  https://numpy.org
+
+Monge3D desktop shell (/opt/monge3d/monge3d)
+============================================
+
+The window that shows Monge3D is Electron, used unmodified from its official
+release build pinned with its SHA-256 in scripts/windows/deps.lock (section
+"desktop shell runtime"); only its executable is renamed.
+
+- Electron. Copyright (c) Electron contributors, Copyright (c) 2013-2020
+  GitHub Inc. MIT (licenses/electron-LICENSE.txt). https://www.electronjs.org
+
+- Chromium and the components Electron ships with it (V8, Node.js, ICU,
+  FFmpeg, ANGLE, SwiftShader and others), each under its own licence, listed
+  with their full texts in licenses/chromium-LICENSES.html, the file Electron
+  publishes with every release. https://www.chromium.org
+
+Source code
+===========
+
+The complete corresponding source of Monge3D, with the scripts that build this
+package, is at https://monge3d.org/source.
+
+The sources of the third-party components above whose licences ask for them
+(Open CASCADE with Monge3D's patches, Netgen, SolveSpace's libslvs,
+SuiteSparse and METIS as pinned upstream, and the Debian source packages of
+the libraries this package carries, at the versions it carries) are attached
+to each release, as monge3d-third-party-sources-<hash>.tar, at
+https://monge3d.org/releases. Electron publishes its source, and that of the
+Chromium and FFmpeg it is built from, at https://github.com/electron/electron
+under the tag of its version.
+
+Written offer: for at least three years from the date you received this
+package, anyone who holds a copy of it may ask for the complete corresponding
+source of Monge3D and of those components, on a durable physical medium for
+no more than the cost of making and sending it, or for download at no charge,
+by writing to contact@monge3d.org.
