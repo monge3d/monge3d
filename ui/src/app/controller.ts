@@ -29,7 +29,7 @@ import { backgroundClickRows, opensBackgroundMenu } from "./backgroundClickMenu"
 import { expressionValue, namedEntry, readEntry, type Values } from "../commands/formula";
 import { LINKED_LABELS, wholeComponent, wholeComponentRefusal } from "../commands/links";
 import { ASSEMBLY_LEVEL_COMMANDS, isPromotion, linksAtAssembly } from "../commands/assemblyFeatures";
-import { allRows, defaultValues, isLengthField, axisRef, bodyOfEntity, closeEmbedding, componentBodyOf, heldPointId, componentDatumPicks, describe, embeddingOf, embedRowOf, linksAnotherComponent, NESTED, openEmbedding, POINT_ACCEPTS, takesPoints, nestedPlace, seedConstructors, isCurveType, loadState, newState, nextStep, planeRef, rowDone, stepsAt, summarized, pointRef, pointType, samePicked, stepDone, steps, stepsForAction, unresolvedPoints, type Accept, type Block, type CommandDef, type CommandState, type Context, type Picked, type Place, type RuleKind, type RuleName, type Row, type RulePick, entityRef } from "../commands/model";
+import { allRows, Getter, defaultValues, isLengthField, axisRef, bodyOfEntity, closeEmbedding, componentBodyOf, heldPointId, componentDatumPicks, describe, embeddingOf, embedRowOf, linksAnotherComponent, NESTED, openEmbedding, POINT_ACCEPTS, takesPoints, nestedPlace, seedConstructors, isCurveType, loadState, newState, nextStep, planeRef, rowDone, stepsAt, summarized, pointRef, pointType, samePicked, stepDone, steps, stepsForAction, unresolvedPoints, type Accept, type Block, type CommandDef, type CommandState, type Context, type Picked, type Place, type RuleKind, type RuleName, type Row, type RulePick, entityRef } from "../commands/model";
 import { componentSources, confirmLabel, picksComponentGeometry, readsComponents, type SimulationEdit } from "../commands/simulation";
 import { bodiesKept } from "./simulationModel";
 import { readLights, type SceneLight } from "../viewport/lights";
@@ -58,7 +58,7 @@ import { projectedEntities, withSolvedPositions } from "../sketch/projection";
 import { RELAXABLE } from "../sketch/relations";
 import { freedomText } from "../sketch/states";
 import { ribHandle } from "../commands/rib";
-import { acrossOf, alongFace, arcAbout, arrowSense, boxSupport, draggedAnglePitch, draggedBoundedAngle, draggedCount, draggedDistance, draggedLength, draggedPitch, draggedRho, draggedSize, intoCorner, lengthStep, polylineMiddle, polylineTangent, snapHandle } from "../viewport/handles";
+import { acrossOf, alongFace, arcAbout, arrowSense, boxSupport, draggedAnglePitch, draggedBoundedAngle, draggedCount, draggedDistance, draggedLength, draggedPitch, draggedRho, draggedSize, drawnAlong, intoCorner, lengthStep, polylineMiddle, polylineTangent, snapHandle, vectorPlacement } from "../viewport/handles";
 import { setSpaceMove, spaceMoveOn } from "./spaceMove";
 import { floorOnPlane, loadViewSettings, patchFloor, readFloor, readStudioScene, RENDER_STYLES, saveViewSettings, SCENES, type BackgroundSettings, type FloorSettings, type StudioScene } from "../viewport/rendering";
 import { DEFAULT_RAY_TRACE_SETTINGS, rayTraceStatus, readRayTraceSettings, type RayTraceSettings } from "../render/rayTraceScene";
@@ -715,6 +715,10 @@ export function describeTarget(target: Target | null): string {
     return held ? describePicked(held) : "Point";
   }
   if (target.kind === "handle" && target.id >= DYNAMIC_HANDLE && target.id < DYNAMIC_HANDLE + 6) return target.id < DYNAMIC_HANDLE + 3 ? "Component arrow: drag to move the component along this axis" : "Component ball: drag to turn the component about this axis";
+  if (target.kind === "handle" && isVectorArrow(target.id)) {
+    const state = featureCommand();
+    return state && handleReverse(state, target.id) ? "Vector: double-click to reverse it" : "Vector";
+  }
   if (target.kind === "handle") return target.id >= FIRST_MARKER ? "Instance point: click to suppress or unsuppress this instance" : target.id === RESIZE_RADIUS ? "Radius handle: drag to change the radius" : target.id === 31 ? "Distance handle: drag to change the distance, double-click to reverse it" : target.id === 32 ? "Angle handle: drag to change the angle" : isCsysArrow(target.id) ? "CSYS arrow: drag to move the CSYS along this axis" : isWcsBall(target.id) ? "WCS ball: drag to turn the WCS about this axis, or click it and type the angle" : isWcsArrow(target.id) ? "WCS arrow: drag to move the WCS along this axis, click it then an edge or a face to align it, double-click to reverse it" : featureCommand()?.kind === "revolve" ? "Limit handle: drag to change the angle" : "Limit handle: drag to change the distance";
   const owner = ownerOf3d(target);
   if (target.kind === "sketch") return featureLabel(target.id);
@@ -1656,21 +1660,23 @@ const engineAxes = new Map<string, { point: Vec3; direction: Vec3 } | null>();
 let engineAxesDoc: number | null = null;
 
 function engineAxis(pick: Picked): { point: Vec3; direction: Vec3 } | null {
-  const { doc } = store.get();
-  if (doc === null || (pick.kind !== "face" && pick.kind !== "edge")) return null;
-  if (engineAxesDoc !== doc) {
-    engineAxes.clear();
-  engineAnswers.clear();
-    engineAxesDoc = doc;
-  }
-  let key: string;
-  let reference: AxisRef;
+  if (pick.kind !== "face" && pick.kind !== "edge") return null;
   try {
-    reference = axisRef(context(), pick);
-    key = JSON.stringify(reference);
+    return engineAxisOf(axisRef(context(), pick));
   } catch {
     return null;
   }
+}
+
+function engineAxisOf(reference: AxisRef): { point: Vec3; direction: Vec3 } | null {
+  const { doc } = store.get();
+  if (doc === null) return null;
+  if (engineAxesDoc !== doc) {
+    engineAxes.clear();
+    engineAnswers.clear();
+    engineAxesDoc = doc;
+  }
+  const key = JSON.stringify(reference);
   if (engineAxes.has(key)) return engineAxes.get(key)!;
   engineAxes.set(key, null);
   void engine.evaluateAxis(doc, { reference }).then(
@@ -5554,8 +5560,60 @@ export function provideHandles(source: () => DirectionArrow[] | null): void {
   freeHandles = source;
 }
 
-/** The values of a dialog that have a meaning in the model have a handle each. */
+/** The values of a dialog that have a meaning in the model have a handle each, and each vector it holds an arrow. */
 export function syncHandles(): void {
+  syncValueHandles();
+  const state = store.get().assemblyDialog ? null : featureCommand();
+  const vectors = state && viewport ? vectorArrows(state, viewport.handles()) : [];
+  if (vectors.length > 0) viewport?.setHandles([...viewport.handles(), ...vectors]);
+}
+
+const VECTOR_ARROW = 71;
+const VECTOR_ARROWS = 9;
+const isVectorArrow = (id: number): boolean => id >= VECTOR_ARROW && id < VECTOR_ARROW + VECTOR_ARROWS;
+
+/** The Specify Vector rows of a dialog in their order, which numbers their arrows. */
+const vectorRows = (state: CommandState, rows = dialogRows(state)): string[] => rows.flatMap((row) => (row.row === "vector" ? [row.id] : [])).slice(0, VECTOR_ARROWS);
+
+function dialogRows(state: CommandState): Row[] {
+  const def = COMMANDS[state.kind];
+  return def ? allRows(def, state, context()) : [];
+}
+
+/**
+ * A conehead arrow for each Specify Vector of the dialog once it resolves: on the object it was inferred
+ * from, else on the first face of the dialog, else where the engine puts the vector; along the vector
+ * as Reverse Direction turns it. A handle of the dialog already standing there along it is that arrow.
+ */
+function vectorArrows(state: CommandState, shown: readonly DirectionArrow[]): DirectionArrow[] {
+  const rows = dialogRows(state);
+  const get = new Getter(state, context(), rows);
+  const tolerance = 2 * (viewport?.unitsPerPixel() ?? 1);
+  return vectorRows(state, rows).flatMap((id, k): DirectionArrow[] => {
+    let reference: AxisRef | undefined;
+    try {
+      reference = get.axis(id);
+    } catch {
+      return [];
+    }
+    if (!reference) return [];
+    // The engine answers for the vector as picked, so that Reverse Direction turns the arrow without asking again.
+    const { reverse, ...plain } = reference as { reverse?: boolean };
+    const fixed = Array.isArray(reference) ? (reference as unknown as Vec3) : null;
+    const found = fixed ? null : engineAxisOf(plain as AxisRef);
+    if (!fixed && !found) return [];
+    const picked = (state.picks[id] ?? []).find((each) => "id" in each && (each.kind === "edge" || each.kind === "face"));
+    const pickedId = picked && "id" in picked ? picked.id : null;
+    const firstFace = Object.values(state.picks).flat().find((each) => "id" in each && each.kind === "face");
+    const faceAt = (face: number | null) => (face === null ? undefined : viewport?.facePlace(face)?.centre);
+    const place = picked?.kind === "edge" ? { edge: meshEdgePoints(pickedId!) ?? undefined, at: found?.point } : { at: picked?.kind === "face" ? faceAt(pickedId) : (faceAt(firstFace && "id" in firstFace ? firstFace.id : null) ?? found?.point) };
+    const arrow = vectorPlacement(fixed ?? found!.direction, reverse === true, place);
+    if (!arrow || drawnAlong(shown, arrow.origin, arrow.direction, tolerance)) return [];
+    return [{ id: VECTOR_ARROW + k, origin: arrow.origin, direction: arrow.direction, length: 0 }];
+  });
+}
+
+function syncValueHandles(): void {
   if (store.get().assemblyDialog) return syncAssemblyHandles();
   const state = featureCommand();
   const free = state ? null : freeHandles?.();
@@ -5976,6 +6034,11 @@ function handleField(state: CommandState, id: number): string | undefined {
 
 /** The Reverse Direction a double-click on a handle presses: the arrow turns round. */
 function handleReverse(state: CommandState, id: number): string | undefined {
+  if (isVectorArrow(id)) {
+    const rows = dialogRows(state);
+    const reverse = `${vectorRows(state, rows)[id - VECTOR_ARROW]}.reverse`;
+    return rows.some((row) => row.row === "toggle" && row.id === reverse) ? reverse : undefined;
+  }
   if (state.kind === "extrude") return id === 1 || id === 2 ? "direction.reverse" : undefined;
   if (state.kind === "offsetRegion" || state.kind === "offsetFace") return id === 31 ? "reverse" : undefined;
   if (state.kind === "offsetSurface" || state.kind === "thicken") return id === SHEET_OFFSET1 || id === SHEET_OFFSET2 ? "reverse" : undefined;

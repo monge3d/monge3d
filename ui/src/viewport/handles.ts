@@ -254,3 +254,24 @@ export function placeValueBoxes(items: { tip: Vec2; dir: Vec2; size: Vec2 }[], g
     return [Math.round(x), Math.round(y)] as Vec2;
   });
 }
+
+/**
+ * The arrow a resolved Specify Vector is drawn as: on the middle of the edge it was inferred from,
+ * else at `at`, along `direction` turned round by its Reverse Direction. Null for a vector of no length.
+ */
+export function vectorPlacement(direction: Vec3, reversed: boolean, place: { edge?: readonly Vec3[]; at?: Vec3 }): { origin: Vec3; direction: Vec3 } | null {
+  const along = unitOf(direction);
+  const origin = place.edge && place.edge.length > 1 ? polylineMiddle(place.edge) : place.at;
+  if (!along || !origin) return null;
+  return { origin, direction: reversed ? (along.map((value) => -value || 0) as Vec3) : along };
+}
+
+/** Whether one of `handles` already stands on `origin` along the line of `direction`, so that a vector there would be drawn twice. */
+export function drawnAlong(handles: readonly { origin: Vec3; direction: Vec3; radial?: Vec3 }[], origin: Vec3, direction: Vec3, tolerance: number): boolean {
+  const along = unitOf(direction);
+  return Boolean(along) && handles.some((handle) => {
+    const other = unitOf(handle.direction);
+    const near = Math.hypot(handle.origin[0] - origin[0], handle.origin[1] - origin[1], handle.origin[2] - origin[2]) <= tolerance;
+    return !handle.radial && other !== null && near && Math.abs(other[0] * along![0] + other[1] * along![1] + other[2] * along![2]) > 1 - 1e-6;
+  });
+}

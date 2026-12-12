@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { describe, expect, it } from "vitest";
 
-import { acrossOf, alongFace, angleAbout, arcAbout, arrowSense, boxSupport, dragAlong, draggedAnglePitch, draggedBoundedAngle, draggedCount, draggedDistance, draggedLength, draggedPitch, draggedRho, draggedSize, faceFrame, intoCorner, placeValueBoxes, polylineMiddle, polylineTangent, snapHandle, trianglesBox } from "./handles";
+import { acrossOf, alongFace, angleAbout, arcAbout, arrowSense, boxSupport, dragAlong, draggedAnglePitch, draggedBoundedAngle, draggedCount, draggedDistance, draggedLength, draggedPitch, draggedRho, draggedSize, drawnAlong, faceFrame, intoCorner, placeValueBoxes, polylineMiddle, polylineTangent, snapHandle, trianglesBox, vectorPlacement } from "./handles";
 
 /**
  * A drag as the graphics window and the dialog play it: the arrow lies along the screen x axis,
@@ -225,5 +225,31 @@ describe("the value boxes of the handles do not cover one another", () => {
     const alone = placeValueBoxes([{ tip: [300, 200], dir: [1, 0], size }]);
     const [, second] = placeValueBoxes([{ tip: [50, 50], dir: [1, 0], size }, { tip: [300, 200], dir: [1, 0], size }]);
     expect(second).toEqual(alone[0]);
+  });
+});
+
+describe("vectorPlacement", () => {
+  const edge: [number, number, number][] = [[0, 0, 0], [10, 0, 0], [10, 20, 0]];
+
+  it("stands on the middle of the edge the vector was inferred from, along the vector", () => {
+    expect(vectorPlacement([0, 2, 0], false, { edge, at: [0, 0, 0] })).toEqual({ origin: [10, 5, 0], direction: [0, 1, 0] });
+  });
+
+  it("turns round with Reverse Direction and stays where it stands", () => {
+    expect(vectorPlacement([0, 2, 0], true, { edge })).toEqual({ origin: [10, 5, 0], direction: [0, -1, 0] });
+  });
+
+  it("stands at the given point without an edge, and is not drawn for a vector of no length or nowhere", () => {
+    expect(vectorPlacement([0, 0, -3], false, { at: [1, 2, 3] })).toEqual({ origin: [1, 2, 3], direction: [0, 0, -1] });
+    expect(vectorPlacement([0, 0, 0], false, { at: [1, 2, 3] })).toBeNull();
+    expect(vectorPlacement([1, 0, 0], false, {})).toBeNull();
+  });
+
+  it("is left out where a handle already stands along its line, either way, but not beside it or across it", () => {
+    const handle = { origin: [10, 5, 0] as [number, number, number], direction: [0, -1, 0] as [number, number, number] };
+    expect(drawnAlong([handle], [10, 5, 0], [0, 1, 0], 0.1)).toBe(true);
+    expect(drawnAlong([handle], [10, 6, 0], [0, 1, 0], 0.1)).toBe(false);
+    expect(drawnAlong([handle], [10, 5, 0], [1, 0, 0], 0.1)).toBe(false);
+    expect(drawnAlong([{ ...handle, radial: [1, 0, 0] }], [10, 5, 0], [0, 1, 0], 0.1)).toBe(false);
   });
 });

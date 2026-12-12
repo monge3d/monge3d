@@ -2362,6 +2362,10 @@ export class ViewportScene {
     this.rebuildArrow();
   }
 
+  handles(): readonly DirectionArrow[] {
+    return this.arrows;
+  }
+
   /** Shows points that can be clicked: the instances of a pattern, those left out drawn hollow. */
   /**
    * Symbolic threads: a dashed circle at each end of the thread, at its minor
@@ -3964,6 +3968,7 @@ export class ViewportScene {
       this.pickArrow.add(new THREE.Points(grip, new THREE.ShaderMaterial({ ...pickShader, vertexShader: pickShader.vertexShader!.replace("gl_Position =", "gl_PointSize = 13.0; gl_Position ="), depthTest: false })));
     }
     const shafts: { id: number; tail: number[]; tip: number[] }[] = [];
+    const manipulators: { id: number; at: number[]; direction: number[] }[] = [];
     const rounded = (value: number): number => Number(value.toFixed(3)) + 0;
     // Handles are transparent, so that they are drawn after the opaque model and, by their render order, after a tool preview.
     for (const shown of this.arrows) {
@@ -4010,6 +4015,7 @@ export class ViewportScene {
         for (const part of [stem, head]) part.quaternion.copy(up);
         for (const part of [stem, head, foot]) part.renderOrder = 4;
         this.arrow.add(stem, head, foot);
+        manipulators.push({ id: shown.id, at: tip.toArray().map(rounded), direction: direction.toArray().map(rounded) });
         const reach = stemLength + coneLength;
         const grip = new THREE.Mesh(new THREE.CylinderGeometry(8 * px, 8 * px, reach, 8), new THREE.ShaderMaterial({ ...pickShader, depthTest: false }));
         grip.position.copy(tip).addScaledVector(direction, reach / 2);
@@ -4062,6 +4068,8 @@ export class ViewportScene {
     }
     // For automation: where each linear handle starts and where its shaft ends, in model units.
     this.host.dataset.handleShafts = JSON.stringify(shafts);
+    // And where each manipulator arrow stands and which way it points.
+    this.host.dataset.handleArrows = JSON.stringify(manipulators);
     this.dirty = true;
   }
 
