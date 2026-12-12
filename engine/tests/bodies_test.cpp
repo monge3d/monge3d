@@ -1270,3 +1270,52 @@ TEST_CASE("Extract Geometry copies a body as it stands at its place in the histo
 
   CHECK(contains(refusal([&] { document.update(3, {{"type", "body"}, {"faces", {"extrude:2:end"}}}); }), "type face"));
 }
+
+TEST_CASE("Delete Body takes bodies out from its place in the history; suppressed or undone, they come back") {
+  Document document;
+  document.add("block", {{"dx", 10.0}, {"dy", 10.0}, {"dz", 10.0}});
+  document.add("block", {{"origin", {20.0, 0.0, 0.0}}, {"dx", 10.0}, {"dy", 20.0}, {"dz", 10.0}});
+  document.add("block", {{"origin", {40.0, 0.0, 0.0}}, {"dx", 5.0}, {"dy", 5.0}, {"dz", 5.0}});
+  REQUIRE(document.bodies().size() == 3);
+
+  const auto deleted = document.add("deleteBody", {{"bodies", {"2", "3", "2"}}});
+  CHECK(errorOf(document, deleted).empty());
+  REQUIRE(document.bodies().size() == 1);
+  CHECK(document.bodies().front().name == "1");
+  CHECK_THAT(volume(document, "1"), WithinRel(1000.0, 1e-9));
+  CHECK(bodyOf(document, "1").stats().faces == 6);
+  CHECK(bodyOf(document, "1").stats().edges == 12);
+  CHECK(infoOf(document, deleted)["deleted"] == Json({"2", "3"}));
+  checkSound(document);
+  document.undo();
+  CHECK(document.bodies().size() == 3);
+  document.redo();
+  REQUIRE(document.bodies().size() == 1);
+
+  document.setSuppressed(deleted, true);
+  REQUIRE(document.bodies().size() == 3);
+  CHECK_THAT(volume(document, "2"), WithinRel(2000.0, 1e-9));
+  CHECK_THAT(volume(document, "3"), WithinRel(125.0, 1e-9));
+
+  // Made while the deletion is suppressed, then left without their body once it is not.
+  const auto scaled = document.add("scaleBody", {{"body", "2"}, {"factor", 2.0}});
+  const auto offset = document.add("offsetFace", {{"faces", {bodyOf(document, "3").faceNames().front()}}, {"distance", 1.0}});
+  CHECK(errorOf(document, scaled).empty());
+  CHECK(errorOf(document, offset).empty());
+  document.setSuppressed(deleted, false);
+  CHECK_FALSE(errorOf(document, scaled).empty());
+  CHECK_FALSE(errorOf(document, offset).empty());
+  REQUIRE(document.bodies().size() == 1);
+  CHECK_THAT(volume(document, "1"), WithinRel(1000.0, 1e-9));
+  CHECK(contains(refusal([&] { document.add("unite", {{"target", "1"}, {"tools", {"2"}}}); }), "a tool body no longer exists: 2"));
+  document.remove(offset);
+  document.remove(scaled);
+
+  // Every body may go; a body already gone is named in the refusal.
+  document.update(deleted, {{"bodies", {"1", "2", "3"}}});
+  CHECK(errorOf(document, deleted).empty());
+  CHECK(document.bodies().empty());
+  document.update(deleted, {{"bodies", {"2"}}});
+  CHECK(contains(refusal([&] { document.add("deleteBody", {{"bodies", {"2"}}}); }), "there is no body 2 to delete"));
+  CHECK(contains(refusal([&] { document.add("deleteBody", {{"bodies", Json::array()}}); }), "a list of their names"));
+}

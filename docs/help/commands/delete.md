@@ -12,7 +12,7 @@ Right-click menus of features, bodies and components, in the navigators and the 
 
 ## Delete
 
-**Delete** (Ctrl+D or Delete) removes features or components. If other features use them, a dialog lists them: **Delete All** removes them too. A body is not deleted on its own: delete the features that made it.
+**Delete** (Ctrl+D or Delete) removes features or components. If other features use them, a dialog lists them: **Delete All** removes them too. A body is not deleted on its own: delete the features that made it, or add a [Delete Body](delete-body.md) feature to keep them.
 
 ## Rename
 

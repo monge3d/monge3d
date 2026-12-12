@@ -760,6 +760,8 @@ function ModelRibbon() {
             item("Tube", "tube", "tube", "geometry"),
             heading("Combine"),
             item("Sew", "sew", "sew", "sheets2"),
+            heading("Trim"),
+            item("Delete Body", "deleteBody", "deleteBody", "body"),
             heading("Associative Copy"),
             item("Mirror Geometry", "mirrorBody", "mirrorGeometry", "solid"),
             item("Pattern Geometry", "patternGeometry", "patternGeometry", "body"),

@@ -319,6 +319,7 @@ export const COMMANDS: CommandEntry[] = [
   feature("Draft", "draft", { keywords: ["taper", "angle", "mold"], needs: "solid" }),
   feature("Trim Body", "trimBody", { keywords: ["cut", "split", "trim"], needs: "solid" }),
   feature("Split Body", "splitBody", { keywords: ["cut", "divide", "split"], needs: "solid" }),
+  more("Delete Body", "deleteBody", { keywords: ["remove", "discard", "erase", "helper body"], needs: "body" }),
   feature("Block", "block", { keywords: ["box", "cube", "primitive", "rectangle"] }),
   feature("Cylinder", "cylinder", { keywords: ["primitive", "rod", "shaft"] }),
   feature("Cone", "cone", { keywords: ["primitive", "taper"] }),

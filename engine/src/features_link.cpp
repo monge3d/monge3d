@@ -78,6 +78,9 @@ void applyDeleteBody(Context& ctx) {
   Json deleted = Json::array();
   for (const Json& entry : listed) {
     const std::string name = bodyNameOf(entry);
+    if (std::find(deleted.begin(), deleted.end(), name) != deleted.end()) {
+      continue;
+    }
     const auto found = std::find_if(ctx.state.bodies.begin(), ctx.state.bodies.end(), [&](const Body& body) { return body.name == name; });
     if (found == ctx.state.bodies.end()) {
       throw std::runtime_error("there is no body " + name + " to delete");

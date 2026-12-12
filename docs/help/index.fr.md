@@ -59,6 +59,7 @@ Appuyez sur **F1** pour ouvrir la page de la boîte de dialogue en cours, au gro
 | [Déplacer l'objet, Mise à l'échelle du corps](commands/move-object.md) | Des corps déplacés, copiés ou mis à l'échelle. |
 | [Unir, Soustraire, Intersecter](commands/unite.md) | Des corps combinés. |
 | [Ajuster le corps, Diviser le corps](commands/trim-body.md) | Un corps coupé par une face, un plan ou une section balayée. |
+| [Supprimer le corps](commands/delete-body.md) | Des corps auxiliaires retirés de la pièce, l'historique conservé. |
 | [Plan de référence](commands/datum-plane.md) | Un plan de référence. |
 | [Axe de référence](commands/datum-axis.md) | Un axe de référence. |
 | [DCS](commands/dcs.md) | Un repère de référence. |

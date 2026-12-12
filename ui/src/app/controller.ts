@@ -432,6 +432,7 @@ export const FEATURE_LABELS: Record<string, string> = {
   scaleBody: "Scale Body",
   trimBody: "Trim Body",
   splitBody: "Split Body",
+  deleteBody: "Delete Body",
   moveObject: "Move Object",
   importedBody: "Body",
   frozenBody: "Frozen Body",
@@ -1629,7 +1630,9 @@ export function syncHighlights(): void {
   const state = featureCommand(command);
   let picks = selection.flatMap(expand).filter((pick) => !previewedPick(pick));
   if (state) picks = Object.values(state.picks).flat().flatMap(shownPicked);
-  picks = [...picks, ...assemblyDatumPicks()];
+  // The bodies Delete Body takes are left out of its preview: highlighted, they would be drawn again over it.
+  if (state?.kind === "deleteBody" && state.values.preview === "true") picks = [];
+  picks = [...picks,...assemblyDatumPicks()];
   if (command?.kind === "createSketch") picks = [...[(command as SketchCommand).plane, (command as SketchCommand).reference].flatMap((pick) => (pick ? [pick] : [])), ...(heldOrigin(command as SketchCommand) ? shownPicked((command as SketchCommand).originPoint!) : [])];
   if (measure) picks = measure.kind === "body" ? measure.bodies.flatMap(measuredBodyFaces) : measure.objects.flatMap(measuredPicks);
   // Under the cursor: what the step in progress would take, which may be more than the object itself.
@@ -9956,7 +9959,10 @@ function deleteSelected(): void {
   for (const id of components) removeComponent(id);
   const ids = store.get().selection.flatMap((target) => (target.kind === "feature" ? [target.id] : []));
   if (components.length > 0 && ids.length === 0) return;
-  if (ids.length === 0) return store.set({ status: "Select the features to delete first" });
+  if (ids.length === 0) {
+    const bodies = store.get().selection.some((target) => target.kind === "body");
+    return store.set({ status: bodies ? "A body made by features is removed by Delete Body, or with the features that made it" : "Select the features to delete first" });
+  }
   requestDelete(ids);
 }
 

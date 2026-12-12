@@ -1830,6 +1830,25 @@ function cut(kind: "trimBody" | "splitBody", title: string): CommandDef {
   };
 }
 
+// No Settings block: the options the reference names for it are not documented.
+const deleteBody: CommandDef = {
+  kind: "deleteBody",
+  title: "Delete Body",
+  icon: "deleteBody",
+  type: "deleteBody",
+  ready: "Click OK or MB2",
+  defaults: () => ({ ...BASE }),
+  blocks: () => withPreview([{ title: "Body", rows: [step("bodies", "Select Body", "Select the bodies to delete", ["body"], { multiple: true })] }]),
+  params(get) {
+    const bodies = [...new Set(get.bodies("bodies"))];
+    if (bodies.length === 0) get.refuse("Select the bodies to delete");
+    return { type: "deleteBody", params: { bodies } };
+  },
+  load(feature, load) {
+    for (const body of (feature.params as Of<"deleteBody">).bodies) load.body("bodies", String(body));
+  },
+};
+
 export const COMMANDS: Record<string, CommandDef> = Object.fromEntries(
   [
     extrude,
@@ -1856,6 +1875,7 @@ export const COMMANDS: Record<string, CommandDef> = Object.fromEntries(
     scaleBody,
     cut("trimBody", "Trim Body"),
     cut("splitBody", "Split Body"),
+    deleteBody,
     ...CURVES,
     ...SWEEPS,
     ...WCS_COMMANDS,

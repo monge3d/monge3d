@@ -59,6 +59,7 @@ Press **F1** for the page of the dialog you are in, at the group you are working
 | [Move Object, Scale Body](commands/move-object.md) | Bodies moved, copied or scaled. |
 | [Unite, Subtract, Intersect](commands/unite.md) | Bodies combined. |
 | [Trim Body, Split Body](commands/trim-body.md) | A body cut by a face, a plane or a swept section. |
+| [Delete Body](commands/delete-body.md) | Helper bodies taken out of the part, the history kept. |
 | [Datum Plane](commands/datum-plane.md) | A reference plane. |
 | [Datum Axis](commands/datum-axis.md) | A reference axis. |
 | [DCS](commands/dcs.md) | A datum coordinate system. |

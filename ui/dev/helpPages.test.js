@@ -78,8 +78,9 @@ describe("the help pages of docs/help", () => {
   });
 
   // Pages whose picture waits for a cut by scripts/help-shots: Work Folders from the shot `search-subfolders` of the saveparts scenario,
-  // Global Shaping from the shot `dialog` of the globalshaping scenario, Mirror Face from the shot `mirror-face-preview` of mirror-face.
-  const awaitingPicture = new Set(["commands/work-folders", "commands/global-shaping", "commands/mirror-face"]);
+  // Global Shaping from the shot `dialog` of the globalshaping scenario, Mirror Face from the shot `mirror-face-preview` of mirror-face,
+  // Delete Body from the shot `delete-body-preview` of deletebody.
+  const awaitingPicture = new Set(["commands/work-folders", "commands/global-shaping", "commands/mirror-face", "commands/delete-body"]);
 
   it("show at least one picture on every page, and every picture they name is in shots/", () => {
     const present = new Set(help.shots);

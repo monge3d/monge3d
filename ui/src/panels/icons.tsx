@@ -578,6 +578,7 @@ const PATHS = {
   scaleBody: <path d="M4 20V10h10v10zM9 9V4h11v11h-5M14 10l5-5M15 5h4v4" />,
   trimBody: <path d="M3 14 21 8M6 20h12V11.500M6 20v-7" />,
   splitBody: <path d="M3 13 21 9M6 20h12v-8M6 20v-5M6 11V5h12v2.500" />,
+  deleteBody: <path d="M3 9h10v10H3zM3 9l4-4h10v10l-4 4M13 9l4-4M15 15l6 6M21 15l-6 6" />,
   expressions: <path d="M4 6h7M4 12h5M4 18h7M14 8l6 8M20 8l-6 8" />,
   measure: <path d="M3 17 17 3l4 4L7 21zM7 13l2 2M10 10l2 2M13 7l2 2" />,
   information: (

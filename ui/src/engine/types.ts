@@ -1133,6 +1133,8 @@ export interface FeatureParams {
   /** `plane`: a plane, a planar face, or any face of another body: of a solid, that face; of a sheet, the whole sheet. */
   trimBody: OnBody & { plane: PlaneRef };
   splitBody: OnBody & ({ plane: PlaneRef } | { tool: SplitTool });
+  /** The bodies leave the part from this point of the history on. */
+  deleteBody: { bodies: BodyName[] };
   moveObject: OnBody & { motion: ObjectMotion; copy?: boolean; copies?: Value };
   /** `content` is absent from `doc.state`; an update without it keeps the file imported. */
   importedBody: { format?: "step" | "shapes"; content?: string } | StlImportParams;

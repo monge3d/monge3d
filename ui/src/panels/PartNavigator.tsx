@@ -79,6 +79,7 @@ const ICONS: Partial<Record<string, IconName>> = {
   scaleBody: "scaleBody",
   trimBody: "trimBody",
   splitBody: "splitBody",
+  deleteBody: "deleteBody",
   moveObject: "moveObject",
   importedBody: "body",
   frozenBody: "frozenBody",

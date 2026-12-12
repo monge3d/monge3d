@@ -114,6 +114,7 @@ const CASES: [string, string, Record<string, string>, Record<string, Picked[]>, 
   ["split body", "splitBody", {}, { body: [BODY], plane: [{ kind: "datumFeature", id: 9 }] }, { body: "2", plane: { type: "feature", id: 9 } }],
   ["split body by an extruded section", "splitBody", { toolOption: "extrude" }, { body: [BODY], section: [SKETCH] }, { body: "2", tool: { type: "extrude", sketch: 1 } }],
   ["split body by a revolved section", "splitBody", { toolOption: "revolve" }, { body: [BODY], section: [SKETCH], axis: [{ kind: "datumAxis", name: "Y" }] }, { body: "2", tool: { type: "revolve", sketch: 1, axis: { type: "datum", name: "Y" } } }],
+  ["delete two bodies", "deleteBody", {}, { bodies: [BODY, { kind: "body", name: "4" }, BODY] }, { bodies: ["2", "4"] }],
   ["trim body by a face of another body", "trimBody", {}, { body: [BODY], plane: [{ kind: "face", id: 3 }] }, { body: "2", plane: { type: "face", name: "extrude:2:side:5" } }],
 ];
 

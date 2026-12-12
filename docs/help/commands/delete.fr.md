@@ -12,7 +12,7 @@ Menus contextuels des fonctions, des corps et des composants, dans les navigateu
 
 ## Supprimer
 
-**Supprimer** (Ctrl+D ou Suppr) supprime des fonctions ou des composants. Si d'autres fonctions les utilisent, une boîte de dialogue les liste : **Tout supprimer** les supprime aussi. Un corps ne se supprime pas seul : supprimez les fonctions qui l'ont créé.
+**Supprimer** (Ctrl+D ou Suppr) supprime des fonctions ou des composants. Si d'autres fonctions les utilisent, une boîte de dialogue les liste : **Tout supprimer** les supprime aussi. Un corps ne se supprime pas seul : supprimez les fonctions qui l'ont créé, ou ajoutez une fonction [Supprimer le corps](delete-body.md) pour les garder.
 
 ## Renommer
 
