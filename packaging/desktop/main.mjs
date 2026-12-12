@@ -82,6 +82,10 @@ else {
   if (process.platform === "win32" && !app.commandLine.hasSwitch("use-angle")) app.commandLine.appendSwitch("use-angle", gpuSettings.graphicsInterface);
   // Chromium keeps compiled programs from one start to the next, but not one larger than its cache's bound (6 MB by default).
   app.commandLine.appendSwitch("gpu-program-cache-size-kb", String(64 * 1024));
+  // A graphics process reset by a driver watchdog loses every WebGL context: its reason tells a timeout from a crash or a lack of memory.
+  app.on("child-process-gone", (_event, details) => {
+    if (details.type === "GPU") log(`Graphics process gone: ${details.reason}, exit code ${details.exitCode}`);
+  });
   log(`Monge3D shell, Electron ${process.versions.electron}, Chrome ${process.versions.chrome}, ${process.platform} ${process.arch}, high-performance graphics card ${highPerformance ? "on" : "off"}, ANGLE ${app.commandLine.getSwitchValue("use-angle") || "default"}`);
   if (reportFile) void report(path.resolve(reportFile));
   else if (!app.requestSingleInstanceLock()) app.quit();

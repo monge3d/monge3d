@@ -228,8 +228,8 @@ export default async function raytrace(page, shot) {
   await button(page, "Clip Section").click();
   await tab(page, "Render");
 
-  // A context lost while the shaders compile, as a reset graphics card does: the bar says so at once
-  // and the window draws Studio again; pressed off and on, the rendering starts anew.
+  // A context lost while the shaders compile, as a reset graphics card does: the bar waits for it, the
+  // window draws Studio again once it is restored and the rendering resumes by itself.
   const rayState = () => viewport.getAttribute("data-ray-traced");
   // The extension is taken while the context lives: a lost context gives no extension, so none to restore it.
   const extension = await page.evaluateHandle(() => document.querySelector('[data-testid="viewport"] canvas')?.getContext("webgl2")?.getExtension("WEBGL_lose_context"));
@@ -239,16 +239,11 @@ export default async function raytrace(page, shot) {
   await rayTraced.click();
   await page.waitForFunction(() => document.querySelector('[data-testid="viewport"]')?.getAttribute("data-ray-traced") === "on", undefined, { timeout: 60000 });
   await loseContext("loseContext");
-  await bar.getByText("Ray Traced Studio stopped: graphics context lost", { exact: true }).waitFor({ timeout: 10000 });
-  check((await rayState()) === "failed", `a lost context stops Ray Traced Studio, state ${await rayState()}`);
+  await bar.getByText("Ray Traced Studio: graphics context lost, waiting for it to come back", { exact: true }).waitFor({ timeout: 10000 });
+  check((await rayState()) === "lost", `a lost context holds Ray Traced Studio until it comes back, state ${await rayState()}`);
   await loseContext("restoreContext");
-  await settled(page);
-  await shot("context-lost");
-  await rayTraced.click();
-  await page.waitForFunction(() => document.querySelector('[data-testid="viewport"]')?.getAttribute("data-ray-traced") === "off");
-  check((await page.getByTestId("ray-trace-bar").count()) === 0, "the failure goes with Ray Traced Studio");
-  await rayTraced.click();
   await page.waitForFunction(() => Number(document.querySelector('[data-testid="viewport"]')?.getAttribute("data-ray-samples") ?? -1) >= 1, undefined, { timeout: 240000, polling: "raf" });
+  check((await rayState()) === "on", `the rendering resumed by itself in the restored context, state ${await rayState()}`);
   await page.getByTestId("ray-trace-bar").getByRole("button", { name: "Pause" }).click();
   await shot("after-context-restored");
 

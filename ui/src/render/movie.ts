@@ -91,7 +91,7 @@ export interface FrameTracer {
   /** Frame `index` in place, its samples from none. */
   start(index: number): void;
   readonly samples: number;
-  /** At least one tile of a sample. */
+  /** A batch of tiles, none while the GPU is busy with the last: a sample may take several calls. */
   sample(): void;
   /** Frame `index` drawn from its samples and handed on; false stops the movie. */
   finish(index: number): Promise<boolean>;
@@ -122,8 +122,10 @@ export async function traceFrames(frames: number, finish: number | FrameFinish, 
     while (tracer.samples < samples) {
       tracer.sample();
       const done = Math.min(tracer.samples, samples);
-      if (done !== told && !progress(index, (told = done))) return false;
-      if (noise > 0 && tracer.converged && isConvergenceCheck(done) && tracer.converged(noise, ratio)) break;
+      if (done !== told) {
+        if (!progress(index, (told = done))) return false;
+        if (noise > 0 && tracer.converged && isConvergenceCheck(done) && tracer.converged(noise, ratio)) break;
+      }
       await pause();
     }
     if (!(await tracer.finish(index))) return false;

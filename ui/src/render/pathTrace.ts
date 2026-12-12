@@ -10,6 +10,7 @@ import type { EnvironmentMap } from "../viewport/rendering";
 import type { ClipPlane } from "../viewport/viewtools";
 import { GuidedDenoiser } from "./denoise";
 import { convergedShare, FIRST_PASS_SCALE, rayTraceContentKey, rayTraceScene, tracedFloorMesh, type TracedFloor } from "./rayTraceScene";
+import { PassBudget, tilesLeft } from "./tracePacing";
 
 /** Loaded on demand: the path tracer and its shaders stay out of the start of the application. */
 
@@ -57,11 +58,55 @@ export interface TraceOptions {
  * library draws it straight to the canvas without the backdrop, so it is driven from here instead;
  * the names are those of `three-gpu-pathtracer` 0.0.27, pinned.
  */
+interface Pass {
+  samples: number;
+  material: THREE.ShaderMaterial;
+  target: THREE.WebGLRenderTarget;
+  tiles: THREE.Vector2;
+  isCompiling: boolean;
+  update(): void;
+  dispose(): void;
+}
+
 interface Internals {
-  _lowResPathTracer: { samples: number; material: unknown; target: THREE.WebGLRenderTarget; update(): void };
-  _pathTracer: { material: unknown; target: THREE.WebGLRenderTarget };
+  _lowResPathTracer: Pass;
+  _pathTracer: Pass;
+  _colorBackground?: THREE.Texture;
   isCompiling: boolean;
   _quad: FullScreenQuad & { material: THREE.ShaderMaterial & { map: THREE.Texture | null } };
+}
+
+/** What the pacing of the tracer last did, published for the visual scenarios and logged at a lost context. */
+export interface Pacing {
+  /** Pixels a batch may trace now. */
+  budget: number;
+  /** The last batch: its pixels, the budget it was sized by and the milliseconds the GPU took, -1 while pending. */
+  pixels: number;
+  sizedBy: number;
+  ms: number;
+  grid: number;
+  /** Pixels of one tile of that grid: a batch is one tile at least. */
+  tile: number;
+  phase: "first pass" | "samples";
+}
+
+/**
+ * The library's material keeps its scene in textures it never disposes, the tree of triangles
+ * included: each tracer made and dropped would leave them on the card. A texture of a render
+ * target is released through it.
+ */
+function releaseMaterial(material: THREE.ShaderMaterial): void {
+  const release = (texture: THREE.Texture) => ((texture as THREE.Texture & { renderTarget?: { dispose(): void } }).renderTarget ?? texture).dispose();
+  for (const { value } of Object.values(material.uniforms)) {
+    if (!value || typeof value !== "object") continue;
+    if ((value as THREE.Texture).isTexture) {
+      release(value as THREE.Texture);
+      continue;
+    }
+    if (typeof (value as { dispose?: unknown }).dispose === "function") (value as { dispose(): void }).dispose();
+    for (const inner of Object.values(value as object)) if ((inner as THREE.Texture | null)?.isTexture) release(inner as THREE.Texture);
+  }
+  material.dispose();
 }
 
 /**
@@ -84,11 +129,21 @@ export class RayTracer {
   private intensity = Number.NaN;
   private denoise = false;
   private half: { samples: number; pixels: Float32Array } | null = null;
+  private readonly lowResMaterial: THREE.ShaderMaterial;
+  private readonly budget: PassBudget;
+  private fence: WebGLSync | null = null;
+  private batch = { at: 0, pixels: 0, sizedBy: 0, ms: 0, grid: 0, tile: 0, phase: "first pass" as Pacing["phase"] };
+  /** Samples start again from none at each new run: a denoised image is kept for one count of one run. */
+  private run = 0;
+  private presentedRun = -1;
+  private lastDenoised: { key: string; texture: THREE.Texture } | null = null;
 
   constructor(
     private readonly renderer: THREE.WebGLRenderer,
     private readonly hooks: RayTraceHooks,
+    budget?: number,
   ) {
+    this.budget = new PassBudget(budget);
     this.environment = new THREE.WebGLCubeRenderTarget(ENVIRONMENT_PIXELS, { type: THREE.HalfFloatType });
     const tracer = new WebGLPathTracer(renderer);
     tracer.renderDelay = 0;
@@ -98,12 +153,13 @@ export class RayTracer {
     tracer.lowResScale = FIRST_PASS_SCALE;
     tracer.filterGlossyFactor = 0.5;
     this.inside = tracer as unknown as Internals;
+    this.lowResMaterial = this.inside._lowResPathTracer.material;
     this.denoiser = new GuidedDenoiser(renderer);
     tracer.rasterizeSceneCallback = () => (this.firstPassReady ? this.drawFirstPass() : hooks.raster());
     tracer.renderToCanvasCallback = (target, drawer, quad) => {
       const shown = quad.material as THREE.Material & { map: THREE.Texture | null };
       const map = shown.map;
-      if (this.denoise && this.built && tracer.camera) shown.map = this.denoiser.run(target.texture, target, this.built.scene, tracer.camera, Math.max(tracer.samples, 1));
+      if (this.denoise && this.built && tracer.camera) shown.map = this.denoised(target, tracer.camera, Math.max(Math.floor(tracer.samples), 1));
       if (tracer.camera) hooks.backdrop(tracer.camera);
       const autoClear = drawer.autoClear;
       drawer.autoClear = false;
@@ -119,14 +175,39 @@ export class RayTracer {
     return Math.floor(this.tracer.samples);
   }
 
-  /** Tiles of one sample: a sample is complete after as many calls of `sample`. */
-  get tiles(): number {
-    return this.tracer.tiles.x * this.tracer.tiles.y;
-  }
-
   /** The shaders are being compiled: nothing is traced meanwhile. */
   get compiling(): boolean {
-    return this.inside.isCompiling;
+    return this.inside.isCompiling || this.inside._lowResPathTracer.isCompiling;
+  }
+
+  get pacing(): Pacing {
+    const { pixels, sizedBy, ms, grid, tile, phase } = this.batch;
+    return { budget: this.budget.pixels, pixels, sizedBy, ms: this.fence ? -1 : ms, grid, tile, phase };
+  }
+
+  /**
+   * The denoiser filters the whole image in four full size passes: run at every batch it would
+   * cost more than the batch on a small card, so it runs once per sample counted.
+   */
+  private denoised(target: THREE.WebGLRenderTarget, camera: THREE.Camera, samples: number): THREE.Texture {
+    const key = `${this.run}|${samples}|${target.width}x${target.height}`;
+    if (this.lastDenoised?.key === key) return this.lastDenoised.texture;
+    const texture = this.denoiser.run(target.texture, target, this.built!.scene, camera, samples);
+    this.lastDenoised = { key, texture };
+    return texture;
+  }
+
+  /** Whether the last batch is still on the GPU; once it is done, its time sizes the next. */
+  private busy(): boolean {
+    const fence = this.fence;
+    if (!fence) return false;
+    const gl = this.renderer.getContext() as WebGL2RenderingContext;
+    if (gl.getSyncParameter(fence, gl.SYNC_STATUS) !== gl.SIGNALED) return true;
+    gl.deleteSync(fence);
+    this.fence = null;
+    this.batch.ms = performance.now() - this.batch.at;
+    this.budget.observe(this.batch.pixels, this.batch.ms);
+    return false;
   }
 
   /** A traced image is on screen: the first pass at low resolution, or a sample at full size. */
@@ -141,12 +222,14 @@ export class RayTracer {
   /** Takes effect at once, the samples starting again when what is traced changes. */
   configure(options: TraceOptions): void {
     const tracer = this.tracer;
+    if (this.denoise !== options.denoise) this.lastDenoised = null;
     this.denoise = options.denoise;
     if (tracer.bounces === options.bounces && tracer.renderScale === options.renderScale) return;
     tracer.bounces = options.bounces;
     tracer.transmissiveBounces = options.bounces;
     tracer.renderScale = options.renderScale;
     tracer.reset();
+    this.run++;
   }
 
   /** Whether `follow` would build the scene again, which takes a while on the main thread for a large assembly. */
@@ -219,6 +302,7 @@ export class RayTracer {
       this.built.scene.add(this.lights);
       this.tracer.setScene(this.built.scene, camera);
       this.denoiser.rebuilt();
+      this.run++;
       return true;
     }
     let restarted = false;
@@ -233,30 +317,66 @@ export class RayTracer {
       this.tracer.reset();
       restarted = true;
     }
+    if (restarted) this.run++;
     if (view === this.viewKey) return restarted;
     this.viewKey = view;
     this.tracer.setCamera(camera);
     this.denoiser.invalidate();
+    this.run++;
     return true;
   }
 
   /**
-   * One tile of a sample, and the window drawn from what has been gathered when `show`. Until the
-   * first sample at full size is complete, a sample of the whole window at low resolution is
-   * traced in one draw and shown in its place.
+   * A batch of tiles sized by the budget, and the window drawn from what has been gathered when
+   * `show`. Until the first sample at full size is complete, a sample of the whole window at low
+   * resolution is traced first, in tiles of the same budget, and shown once whole; the raster
+   * stays meanwhile. Nothing is queued while the last batch is on the GPU, a new view included:
+   * false then, and the caller draws what it must without tracing.
    */
-  sample(show = true): void {
+  sample(show = true): boolean {
+    if (this.busy()) return false;
     const tracer = this.tracer;
-    tracer.pausePathTracing = false;
-    tracer.renderToCanvas = show;
+    const main = this.inside._pathTracer;
+    const low = this.inside._lowResPathTracer;
+    let pixels = 0;
     this.withoutClipping(() => {
+      // Applies a change of size and a restart queued by the library, drawing nothing.
+      tracer.pausePathTracing = true;
+      tracer.renderToCanvas = false;
       tracer.renderSample();
-      const low = this.inside._lowResPathTracer;
-      if (!show || tracer.samples >= 1 || low.samples >= 1 || this.inside.isCompiling) return;
-      low.material = this.inside._pathTracer.material;
-      low.update();
-      this.drawFirstPass();
+      const firstPass = show && main.samples < 1 && low.samples < 1;
+      const pass = firstPass ? low : main;
+      if (firstPass) low.material = main.material;
+      const { width, height } = pass.target;
+      // The library reads its grid at the start of each sample.
+      if (Number.isInteger(pass.samples)) {
+        const grid = this.budget.grid(width, height);
+        pass.tiles.set(grid, grid);
+      }
+      const grid = pass.tiles.x;
+      const tile = Math.ceil(width / grid) * Math.ceil(height / grid);
+      const count = this.budget.tilesPerBatch(width, height, grid, tilesLeft(pass.samples, grid));
+      const before = Math.floor(pass.samples);
+      for (let i = 0; i < count; i++) {
+        pass.update();
+        if (this.compiling) break;
+        pixels += tile;
+      }
+      this.batch = { at: 0, pixels, sizedBy: this.budget.pixels, ms: 0, grid, tile, phase: firstPass ? "first pass" : "samples" };
+      // The canvas keeps what was last drawn: drawing the window again at each batch would cost a
+      // software or small card more than the batch, and would be timed with it.
+      if (!show || (this.presentedRun === this.run && Math.floor(pass.samples) === before)) return;
+      this.presentedRun = this.run;
+      tracer.renderToCanvas = true;
+      tracer.renderSample();
     });
+    if (pixels > 0) {
+      const gl = this.renderer.getContext() as WebGL2RenderingContext;
+      this.fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+      gl.flush();
+      this.batch.at = performance.now();
+    }
+    return true;
   }
 
   private drawFirstPass(): void {
@@ -280,7 +400,6 @@ export class RayTracer {
     tracer.pausePathTracing = true;
     tracer.renderToCanvas = true;
     this.withoutClipping(() => tracer.renderSample());
-    tracer.pausePathTracing = false;
   }
 
   /** The planes of a section view would cut the full screen quads the samples are drawn with. */
@@ -298,6 +417,7 @@ export class RayTracer {
   forget(): void {
     this.viewKey = "";
     this.half = null;
+    this.run++;
   }
 
   /**
@@ -315,7 +435,14 @@ export class RayTracer {
   }
 
   dispose(): void {
+    const { _pathTracer: main, _lowResPathTracer: low, _colorBackground: background } = this.inside;
+    const materials = new Set([main.material, low.material, this.lowResMaterial]);
     this.tracer.dispose();
+    low.dispose();
+    for (const material of materials) releaseMaterial(material);
+    background?.dispose();
+    if (this.fence) (this.renderer.getContext() as WebGL2RenderingContext).deleteSync(this.fence);
+    this.fence = null;
     this.denoiser.dispose();
     this.lights.removeFromParent();
     for (const { light } of this.madeLights) light.dispose();

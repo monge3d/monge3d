@@ -32,6 +32,7 @@ import { BodyViews, type BodyViewInput } from "./bodyViews";
 import { DEFAULT_RAY_TRACE_SETTINGS, formatDuration, rayTraceContentKey, rayTraceDone, rayTraceProblem, rayTraceStatus, traceFinish, tracedFloor, type RayTraceSettings, type RenderQuality } from "../render/rayTraceScene";
 import type { RayTracer, TraceContent, TraceScene } from "../render/pathTrace";
 import { RayTraceTimes } from "../render/rayTraceTimes";
+import { ContextLosses, RESTORE_WAIT_MS } from "../render/tracePacing";
 import { desktop } from "../desktop";
 import { watchRedraw } from "./redraw";
 import { sectionCaps } from "../render/sectionCut";
@@ -810,7 +811,12 @@ export class ViewportScene {
   private rayTraceTimes = new RayTraceTimes();
   private rayTraceStage: string | null = null;
   private rayTraceFailed = false;
-  private rayTraceFence: WebGLSync | null = null;
+  /** The context was lost while tracing: Ray Traced Studio resumes when the browser gives it back. */
+  private rayTraceLost = false;
+  private rayTraceLosses = new ContextLosses();
+  private rayTraceLostTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Said on the status line in place of the count until the first sample after it. */
+  private rayTraceNote: string | null = null;
   private rayTraceShown = "";
   private rayTraceCheck: string | null | undefined = undefined;
   private readonly rayTraceBar = document.createElement("div");
@@ -1630,25 +1636,31 @@ export class ViewportScene {
     this.rayTraceWanted = wanted;
     this.rayTracePaused = false;
     this.rayTraceStatusShown = null;
+    this.endRayTraceLoss();
+    this.rayTraceLosses = new ContextLosses();
     if (!wanted) {
       this.rayTrace?.dispose();
       this.rayTrace = null;
-      this.dropRayTraceFence();
       this.host.dataset.rayTraced = "off";
       delete this.host.dataset.raySamples;
       delete this.host.dataset.rayFirstImage;
       delete this.host.dataset.rayPhases;
       this.rayTraceBar.remove();
       this.dirty = true;
+      this.publishGlMemory();
       return;
     }
+    this.startRayTrace();
+  }
+
+  private startRayTrace(budget?: number): void {
     this.host.dataset.rayTraced = "loading";
     this.restartRayTraceClock();
     this.rayTraceTimes = new RayTraceTimes();
     this.showRayTraceBar();
     this.rayTraceFailed = false;
-    void this.loadRayTracer().then((tracer) => {
-      if (!this.rayTraceWanted || this.disposed || this.rayTrace || this.rayTraceFailed) return tracer.dispose();
+    void this.loadRayTracer(budget).then((tracer) => {
+      if (!this.rayTraceWanted || this.disposed || this.rayTrace || this.rayTraceFailed || this.rayTraceLost) return tracer.dispose();
       this.rayTrace = tracer;
       this.rayTraceTimes.mark("load");
       this.host.dataset.rayTraced = "on";
@@ -1661,10 +1673,10 @@ export class ViewportScene {
   }
 
   /**
-   * A lost context never finishes compiling a program begun in it, nor keeps what the tracer
-   * uploaded: the window goes back to Studio's raster, the bar saying so, until pressed again.
+   * Three uploads again what it keeps in memory; the studio's prefiltered environment and shadows
+   * lived on the card only, and so did everything the path tracer uploaded: a tracer lost with the
+   * context is made anew, from a smaller budget.
    */
-  /** Three uploads again what it keeps in memory; the studio's prefiltered environment and shadows lived on the card only. */
   private rebuildAfterContextLoss(): void {
     if (this.studio) {
       this.studio.dispose();
@@ -1674,21 +1686,61 @@ export class ViewportScene {
     this.rayTraceCheck = undefined;
     this.resize();
     this.dirty = true;
+    if (!this.rayTraceLost || !this.rayTraceWanted) return;
+    this.endRayTraceLoss();
+    this.rayTraceNote = "Ray Traced Studio: resumed, graphics context restored";
+    this.startRayTrace(this.rayTraceLosses.resumeBudget());
   }
 
+  /**
+   * A lost context never finishes compiling a program begun in it, nor keeps what the tracer
+   * uploaded: the tracer is dropped and the bar waits for the context to come back.
+   */
   private loseRayTrace(): void {
-    if (!this.rayTraceWanted || this.rayTraceFailed) return;
-    this.rayTrace?.dispose();
+    if (!this.rayTraceWanted || (this.rayTraceFailed && !this.rayTraceLost)) return;
+    const tracer = this.rayTrace;
+    const memory = this.renderer.info.memory;
+    const line = `Ray Traced Studio lost the graphics context: ${this.rayTraceStage ?? (tracer?.shown ? `${tracer.samples} samples` : "before the first image")}, ${tracer ? JSON.stringify(tracer.pacing) : "no tracer"}, ${memory.textures} textures, ${memory.geometries} geometries, ${this.renderer.info.programs?.length ?? 0} programs`;
+    console.warn(line);
+    desktop?.log?.(line);
+    tracer?.dispose();
     this.rayTrace = null;
-    this.rayTraceFence = null;
-    this.failRayTrace("Ray Traced Studio stopped: graphics context lost");
     this.dirty = true;
+    this.rayTraceNote = null;
+    if (this.rayTraceLosses.lost(performance.now()) === "stop") {
+      this.rayTraceLost = false;
+      return this.failRayTrace("Ray Traced Studio stopped: graphics context lost too often");
+    }
+    this.rayTraceLost = true;
+    this.failRayTrace("Ray Traced Studio: graphics context lost, waiting for it to come back");
+    this.host.dataset.rayTraced = "lost";
+    this.callbacks.onRayTraceProgress?.((this.rayTraceStatusShown = "Ray Traced Studio: graphics context lost, waiting for it to come back"));
+    if (this.rayTraceLostTimer !== null) clearTimeout(this.rayTraceLostTimer);
+    // A context the browser keeps from the page, after too many resets, never comes back.
+    this.rayTraceLostTimer = setTimeout(() => {
+      this.rayTraceLostTimer = null;
+      if (this.rayTraceLost && !this.disposed) this.failRayTrace("Ray Traced Studio stopped: graphics context lost");
+    }, RESTORE_WAIT_MS);
+  }
+
+  /** For automation: what three holds on the card, to tell a leak from a run of Ray Traced Studio to the next. */
+  private publishGlMemory(): void {
+    const { memory, programs } = this.renderer.info;
+    this.host.dataset.glMemory = `${memory.textures}|${memory.geometries}|${programs?.length ?? 0}`;
+  }
+
+  private endRayTraceLoss(): void {
+    this.rayTraceLost = false;
+    this.rayTraceNote = null;
+    if (this.rayTraceLostTimer !== null) clearTimeout(this.rayTraceLostTimer);
+    this.rayTraceLostTimer = null;
   }
 
   private failRayTrace(message: string): void {
     this.rayTraceFailed = true;
     this.host.dataset.rayTraced = "failed";
     this.rayTraceBar.replaceChildren(Object.assign(document.createElement("span"), { textContent: tm(message) }));
+    if (message.startsWith("Ray Traced Studio stopped")) this.callbacks.onRayTraceProgress?.((this.rayTraceStatusShown = "Ray Traced Studio: stopped, graphics context lost"));
   }
 
   /** Ray Traced Studio Preferences: applied at once, the samples starting again when what they trace changes. */
@@ -1729,12 +1781,12 @@ export class ViewportScene {
     return clock.elapsed + (clock.since === null ? 0 : performance.now() - clock.since);
   }
 
-  private async loadRayTracer(): Promise<RayTracer> {
+  private async loadRayTracer(budget?: number): Promise<RayTracer> {
     const { RayTracer } = await import("../render/pathTrace");
     const tracer = new RayTracer(this.renderer, {
       raster: () => this.renderScene(),
       backdrop: (camera) => this.drawBackdrop(camera),
-    });
+    }, budget);
     tracer.configure(this.rayTraceSettings);
     return tracer;
   }
@@ -1794,6 +1846,7 @@ export class ViewportScene {
   }
 
   private stepRayTrace(tracer: RayTracer): void {
+    let restarted = false;
     if (this.dirty) {
       this.placeHandleLabels();
       this.orientPmi();
@@ -1814,7 +1867,7 @@ export class ViewportScene {
         // Until a first image shows, the clock runs from the request, the loading of the tracer counted.
         if (this.rayTraceClock.first !== null) this.restartRayTraceClock();
         else this.rayTraceClock.since ??= performance.now();
-        this.dropRayTraceFence();
+        restarted = true;
       }
       // An image drawn off screen in the meantime cleared the window: what was gathered is shown again.
       else if (tracer.shown) tracer.present();
@@ -1824,17 +1877,12 @@ export class ViewportScene {
     if (times.sampled && !tracer.compiling && times.has("scene")) times.mark("compile");
     this.rayTraceStage = tracer.compiling ? "Compiling the shaders" : null;
     if (this.rayTracePaused || this.rayTraceFinished(tracer)) return this.updateRayTraceBar();
-    // A tile is queued only once the GPU has done the last one. Without this a slow GPU, software rendering above
-    // all, falls minutes behind the count shown: Pause then stops nothing and the window cannot be painted meanwhile.
-    const gl = this.renderer.getContext() as WebGL2RenderingContext;
-    if (this.rayTraceFence) {
-      if (gl.getSyncParameter(this.rayTraceFence, gl.SYNC_STATUS) !== gl.SIGNALED) return this.updateRayTraceBar();
-      this.dropRayTraceFence();
+    // A new view while the GPU still traces the last batch: the raster follows the mouse until it is done.
+    if (!tracer.sample()) {
+      if (restarted) this.renderScene();
+      return this.updateRayTraceBar();
     }
-    tracer.sample();
     times.sampled = true;
-    this.rayTraceFence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
-    gl.flush();
     const clock = this.rayTraceClock;
     if (clock.first === null && tracer.shown) {
       clock.first = this.rayTraceElapsed();
@@ -1859,10 +1907,6 @@ export class ViewportScene {
     return done;
   }
 
-  private dropRayTraceFence(): void {
-    if (this.rayTraceFence) (this.renderer.getContext() as WebGL2RenderingContext).deleteSync(this.rayTraceFence);
-    this.rayTraceFence = null;
-  }
 
   /** The background and the ground shadow, without the faces: what the samples are laid over. */
   private drawBackdrop(camera: THREE.Camera): void {
@@ -1942,10 +1986,13 @@ export class ViewportScene {
     const key = `${line}|${done}|${this.rayTracePaused}|${tracer?.shown}`;
     if (key === this.rayTraceShown && !force) return;
     this.rayTraceShown = key;
-    const status = rayTraceStatus(settings, samples);
+    if (this.rayTraceNote && tracer?.shown && samples >= 1) this.rayTraceNote = null;
+    const status = this.rayTraceNote ?? rayTraceStatus(settings, samples);
     if (status !== this.rayTraceStatusShown) this.callbacks.onRayTraceProgress?.((this.rayTraceStatusShown = status));
     // Published for automation: the image says nothing of how far it is refined.
     this.host.dataset.raySamples = String(samples);
+    if (tracer) this.host.dataset.rayPacing = JSON.stringify(tracer.pacing);
+    this.publishGlMemory();
     this.host.dataset.rayState = done ? "done" : this.rayTracePaused ? "paused" : tracer?.shown ? "rendering" : "starting";
     text.textContent = line;
     const track = bar.querySelector<HTMLElement>('[role="progressbar"]');
@@ -4751,8 +4798,7 @@ export class ViewportScene {
         },
         sample: () => {
           if (this.renderer.getContext().isContextLost()) throw new Error("Graphics context lost");
-          const before = tracer.samples;
-          for (let tile = 0; tile < tracer.tiles && tracer.samples === before; tile++) tracer.sample(false);
+          tracer.sample(false);
         },
         finish: (index) => {
           this.paintBackground(context, size, background);

@@ -3143,5 +3143,9 @@
  "Meshing body {} of {}": "Maillage du corps {} sur {}",
  "Ray Traced Studio could not start": "Le studio à lancer de rayons n'a pas pu démarrer",
  "Ray Traced Studio stopped: graphics context lost": "Studio à lancer de rayons arrêté : contexte graphique perdu",
+ "Ray Traced Studio stopped: graphics context lost too often": "Studio à lancer de rayons arrêté : contexte graphique perdu trop souvent",
+ "Ray Traced Studio: graphics context lost, waiting for it to come back": "Studio lancer de rayons : contexte graphique perdu, en attente de son retour",
+ "Ray Traced Studio: resumed, graphics context restored": "Studio lancer de rayons : repris, contexte graphique rendu",
+ "Ray Traced Studio: stopped, graphics context lost": "Studio lancer de rayons : arrêté, contexte graphique perdu",
  "Inferred: {}": "Déduit : {}"
 }
