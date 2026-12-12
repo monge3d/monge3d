@@ -82,4 +82,11 @@ describe("the French catalogues", () => {
       expect(french, english).not.toMatch(/\bNX\b|SolidWorks|CATIA/);
     }
   });
+
+  it("translates every hover text of a viewport handle", () => {
+    setLanguage("fr");
+    for (const text of ["Vector", "Vector: double-click to reverse it", "Instance point: click to suppress or unsuppress this instance", "Radius handle: drag to change the radius", "Distance handle: drag to change the distance, double-click to reverse it", "Angle handle: drag to change the angle", "CSYS arrow: drag to move the CSYS along this axis", "WCS ball: drag to turn the WCS about this axis, or click it and type the angle", "WCS arrow: drag to move the WCS along this axis, click it then an edge or a face to align it, double-click to reverse it", "Limit handle: drag to change the angle", "Limit handle: drag to change the distance"]) {
+      expect(tm(text), text).not.toBe(text);
+    }
+  });
 });
