@@ -4694,6 +4694,10 @@ function byRule(target: Target, row: ReturnType<typeof steps>[number], of: RuleK
   if (target.kind === "vertex") {
     const object = pointTable.get(target.id);
     owned = object?.kind === "sketchPoint" ? object.sketch : object?.kind === "pointFeature" ? object.id : object?.kind === "wireVertex" ? object.curve : null;
+    if (object?.kind === "sketchPoint") {
+      const sketch = feature(object.sketch);
+      if (sketch?.type === "sketch" && !rules.seedsSketchPoints(sketch.params.entities, object.entity)) return null;
+    }
   } else if (target.kind === "curve") owned = curveTable[target.id - 1]?.sketch ?? null;
   else if (target.kind === "sketch" || target.kind === "feature") owned = target.id;
   else if (target.kind === "edge" && target.id >= WIRE_EDGE) owned = wireEdgeOf(store.get().wire, target.id)?.curve.feature ?? null;

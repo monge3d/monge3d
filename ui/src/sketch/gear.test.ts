@@ -9,6 +9,7 @@ import { Draft, openSketch, pointsOf, shownFinished, storeSketch, type StoredSke
 import { pointAt } from "./geometry";
 import { findRelations } from "./relations";
 import { byPoles, samples } from "./spline";
+import { freePoints, seedsSketchPoints } from "../app/rules";
 
 const gear = (patch: Partial<GearParams> = {}): GearParams => ({ type: "external", module: 2, teeth: 20, pressureAngle: 20, shift: 0, ...BASIC_RACK, backlash: 0, center: [0, 0], rotation: 0, bore: 0, ...patch });
 const deg = (value: number) => (value * Math.PI) / 180;
@@ -471,5 +472,25 @@ describe("the gear in the editor", () => {
     const reopened = openSketch(structuredClone(storeSketch(draft.data)) as StoredSketch);
     expect(reopened.gears?.length).toBe(2);
     expect(findRelations(reopened)).toEqual([]);
+  });
+});
+
+describe("the points of a gear's sketch for a hole", () => {
+  const draft = new Draft(openSketch(undefined));
+  const placed = placeGear(draft, gear({ teeth: 18 }));
+  if (typeof placed === "string") throw new Error(placed);
+  const { entities } = draft.data;
+  const poles = new Set(entities.flatMap((entity) => (entity.type === "spline" ? (entity.points ?? []) : [])));
+
+  it("counts no point of a tooth flank as free, as the engine does", () => {
+    expect(poles.size).toBeGreaterThan(18 * 2);
+    expect(freePoints(entities).filter((id) => poles.has(id))).toEqual([]);
+    expect(freePoints(entities)).toHaveLength(3);
+  });
+
+  it("takes the centre alone under All Points of Sketch, and a free point for them all", () => {
+    expect(seedsSketchPoints(entities, placed.center)).toBe(false);
+    expect(seedsSketchPoints(entities, [...poles][0]!)).toBe(false);
+    expect(seedsSketchPoints(entities, freePoints(entities)[0]!)).toBe(true);
   });
 });

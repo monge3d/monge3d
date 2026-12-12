@@ -201,8 +201,13 @@ export function edgesAt(names: EntityNames, mesh: Mesh, at: Vec3, body?: string)
 
 /** The ids of the free points of a sketch, in the order of their ids: what `sketchPoints` takes. */
 export function freePoints(entities: SketchEntity[]): number[] {
-  const used = new Set(entities.flatMap((entity) => [entity.p1, entity.p2, entity.center].filter((id): id is number => id !== undefined)));
+  const used = new Set(entities.flatMap((entity) => [entity.p1, entity.p2, entity.center, ...(entity.points ?? [])].filter((id): id is number => id !== undefined)));
   return entities.filter((entity) => entity.type === "point" && !entity.construction && !used.has(entity.id)).map((entity) => entity.id).sort((a, b) => a - b);
+}
+
+/** Whether a point of a sketch picked under All Points of Sketch stands for them all: only one of them does, any other point is taken alone. */
+export function seedsSketchPoints(entities: SketchEntity[], entity: number): boolean {
+  return freePoints(entities).includes(entity);
 }
 
 /**
