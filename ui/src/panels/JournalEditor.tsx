@@ -13,6 +13,9 @@ import { highlight, type TokenKind } from "../macro/highlight";
 import { BUTTON_PRIMARY, BUTTON_SECONDARY, Dialog, INPUT } from "./Dialog";
 import { t } from "../i18n/i18n";
 
+/** A French label stays on one line and the toolbar wraps, rather than the label spilling out of its button. */
+const NOWRAP = "whitespace-nowrap";
+
 const CODE = "[font-family:var(--font-mono)] text-[12px] leading-[18px]";
 const LINE = 18;
 const PAD = 4;
@@ -95,17 +98,17 @@ export function JournalEditor() {
     if (!(await listJournals())) chooser.current?.click();
   };
   const footer = (
-    <div className="flex items-center gap-1.5">
-      <button type="button" className={BUTTON_PRIMARY} disabled={!canStart} onClick={() => void runJournal()}>{t("Run")}</button>
-      <button type="button" className={BUTTON_SECONDARY} disabled={!canStart && !paused} onClick={stepJournal}>{t("Step Into")}</button>
-      <button type="button" className={BUTTON_SECONDARY} disabled={!paused} onClick={stepOverJournal}>{t("Step Over")}</button>
-      <button type="button" className={BUTTON_SECONDARY} disabled={!paused} onClick={stepOutJournal}>{t("Step Out")}</button>
-      <button type="button" className={BUTTON_SECONDARY} disabled={!canStart && !paused} onClick={() => runToLine(caretLine)}>{t("Run to Line")}</button>
-      <button type="button" className={BUTTON_SECONDARY} disabled={!paused} onClick={continueJournal}>{t("Continue")}</button>
-      <button type="button" className={BUTTON_SECONDARY} disabled={!journal.running} onClick={stopJournal}>{t("Stop")}</button>
+    <div className="flex w-full flex-wrap items-center gap-1.5">
+      <button type="button" className={`${BUTTON_PRIMARY} ${NOWRAP}`} disabled={!canStart} onClick={() => void runJournal()}>{t("Run")}</button>
+      <button type="button" className={`${BUTTON_SECONDARY} ${NOWRAP}`} disabled={!canStart && !paused} onClick={stepJournal}>{t("Step Into")}</button>
+      <button type="button" className={`${BUTTON_SECONDARY} ${NOWRAP}`} disabled={!paused} onClick={stepOverJournal}>{t("Step Over")}</button>
+      <button type="button" className={`${BUTTON_SECONDARY} ${NOWRAP}`} disabled={!paused} onClick={stepOutJournal}>{t("Step Out")}</button>
+      <button type="button" className={`${BUTTON_SECONDARY} ${NOWRAP}`} disabled={!canStart && !paused} onClick={() => runToLine(caretLine)}>{t("Run to Line")}</button>
+      <button type="button" className={`${BUTTON_SECONDARY} ${NOWRAP}`} disabled={!paused} onClick={continueJournal}>{t("Continue")}</button>
+      <button type="button" className={`${BUTTON_SECONDARY} ${NOWRAP}`} disabled={!journal.running} onClick={stopJournal}>{t("Stop")}</button>
       <span className="flex-1" />
-      <button type="button" className={BUTTON_SECONDARY} disabled={journal.running} onClick={() => void open()}>{t("Open")}</button>
-      <button type="button" className={BUTTON_SECONDARY} disabled={journal.source === ""} onClick={() => void saveJournal()}>{t("Save")}</button>
+      <button type="button" className={`${BUTTON_SECONDARY} ${NOWRAP}`} disabled={journal.running} onClick={() => void open()}>{t("Open")}</button>
+      <button type="button" className={`${BUTTON_SECONDARY} ${NOWRAP}`} disabled={journal.source === ""} onClick={() => void saveJournal()}>{t("Save")}</button>
     </div>
   );
   return (
