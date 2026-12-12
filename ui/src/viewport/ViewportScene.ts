@@ -3,6 +3,7 @@
 import { t, tm } from "../i18n/i18n";
 import { chainSegments, type FlatPatternStyle } from "../app/flatPattern";
 import { fontSegments, widthPixels } from "../app/objectDisplay";
+import { distanceToSegment } from "../app/measureItems";
 import * as THREE from "three";
 import { LineMaterial } from "three/addons/lines/LineMaterial.js";
 import { LineSegments2 } from "three/addons/lines/LineSegments2.js";
@@ -502,9 +503,9 @@ function vec(values: readonly [number, number, number]): THREE.Vector3 {
   return new THREE.Vector3(...values);
 }
 
-function pickColours(vertexCount: number, pick: Pick): THREE.BufferAttribute {
+function pickColours(vertexCount: number, pick: Pick, outline = false): THREE.BufferAttribute {
   const colours = new Uint8Array(vertexCount * 4);
-  writePickColour(colours, 0, vertexCount, pick);
+  writePickColour(colours, 0, vertexCount, pick, outline);
   return new THREE.BufferAttribute(colours, 4, true);
 }
 
@@ -785,8 +786,6 @@ export class ViewportScene {
   private readonly pickTarget = new THREE.WebGLRenderTarget(PICK_WINDOW, PICK_WINDOW);
   private readonly pickPixels = new Uint8Array(PICK_WINDOW * PICK_WINDOW * 4);
   /** The window before the front pass of coordinate systems, and the pixels that pass drew as borders of their planes. */
-  private readonly beforeFront = new Uint8Array(PICK_WINDOW * PICK_WINDOW * 4);
-  private readonly borderPixels = new Uint8Array(PICK_WINDOW * PICK_WINDOW);
   private readonly parallelCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1000);
   private readonly perspectiveCamera = new THREE.PerspectiveCamera(PERSPECTIVE_FOV, 1, 0.1, 1000);
   private camera: THREE.OrthographicCamera | THREE.PerspectiveCamera = this.parallelCamera;
@@ -3593,10 +3592,36 @@ export class ViewportScene {
     this.pickWindow(x, y);
     const found = pickCandidates(this.pickPixels, PICK_WINDOW, this.internalFilter());
     const kept = this.hoverWindow;
-    const grips = kept?.grips ?? this.axisGripsAt(x, y);
+    const grips = kept?.grips ?? [...this.axisGripsAt(x, y), ...this.systemOutlinesAt(x, y)];
     if (kept) kept.grips = grips;
     for (const axis of grips) if (!found.some((other) => other.kind === axis.kind && other.id === axis.id)) found.push(axis);
     return found.map((pick) => this.external(pick));
+  }
+
+  /**
+   * The planes of coordinate systems whose outline passes within the pick window. Measured on screen and not
+   * drawn: a plane seen edge-on lies on the side of another plane of its system, and drawing would keep one.
+   * Coordinate systems are drawn in front of everything, so nothing hides them.
+   */
+  private systemOutlinesAt(x: number, y: number): Pick[] {
+    if (!this.datumsShown || (this.filter && !this.filter.has("datum"))) return [];
+    const reach = (PICK_WINDOW - 1) / 2 + 0.5;
+    const found: Pick[] = [];
+    const point = new THREE.Vector3();
+    for (const group of this.screenSized) {
+      if (group.parent !== this.pickDatums || !group.visible) continue;
+      group.updateMatrixWorld();
+      for (const child of group.children) {
+        if (!child.visible || !child.userData.planeOutline || !(child instanceof THREE.LineLoop)) continue;
+        const positions = (child.geometry as THREE.BufferGeometry).getAttribute("position");
+        const corners = Array.from({ length: positions.count }, (_, k) => this.project(point.fromBufferAttribute(positions, k).applyMatrix4(child.matrixWorld).toArray() as Vec3));
+        const near = corners.some((from, k) => distanceToSegment([x, y], from, corners[(k + 1) % corners.length]!) <= reach);
+        const code = codeAt((child.geometry as THREE.BufferGeometry).getAttribute("pickColour").array as Uint8Array, 0);
+        const pick = near ? decodePick(code) : null;
+        if (pick && !found.some((other) => samePick(other, pick))) found.push(pick);
+      }
+    }
+    return found;
   }
 
   /**
@@ -3605,13 +3630,14 @@ export class ViewportScene {
    */
   private axisGripsAt(x: number, y: number): Pick[] {
     if (!this.datumsShown || (this.filter && !this.filter.has("axis"))) return [];
+    const mark = "axisGrip";
     const { clientWidth: width, clientHeight: height } = this.host;
     const half = (PICK_WINDOW - 1) / 2;
     this.camera.setViewOffset(width, height, x - half, y - half, PICK_WINDOW, PICK_WINDOW);
     this.renderer.setRenderTarget(this.pickTarget);
     const hidden: THREE.Object3D[] = [];
     this.pickScene.traverse((object) => {
-      if (object.visible && !object.userData.axisGrip && (object instanceof THREE.Mesh || object instanceof THREE.Line || object instanceof THREE.Points)) {
+      if (object.visible && !object.userData[mark] && (object instanceof THREE.Mesh || object instanceof THREE.Line || object instanceof THREE.Points)) {
         object.visible = false;
         hidden.push(object);
       }
@@ -3796,8 +3822,10 @@ export class ViewportScene {
     const fill = new THREE.Mesh(pickQuad, new THREE.ShaderMaterial({ ...pickShader, side: THREE.DoubleSide }));
     this.planeFills.push(fill);
     const border = new THREE.BufferGeometry().setFromPoints(corners);
-    border.setAttribute("pickColour", pickColours(4, { kind: "datum", id }));
-    pick.add(fill, new THREE.LineLoop(border, new THREE.ShaderMaterial(pickShader)));
+    border.setAttribute("pickColour", pickColours(4, { kind: "datum", id }, true));
+    const outline = new THREE.LineLoop(border, new THREE.ShaderMaterial(pickShader));
+    outline.userData.planeOutline = true;
+    pick.add(fill, outline);
   }
 
   private unitLabel(group: THREE.Group, text: string, colour: Rgb, at: THREE.Vector3): void {
@@ -3865,7 +3893,11 @@ export class ViewportScene {
         if (object.preview) continue;
         const pickQuad = shareAttributes(quad, { first: 0, count: Infinity });
         pickQuad.setAttribute("pickColour", pickColours(4, { kind: "datum", id: object.id }));
-        this.pickDatums.add(new THREE.Mesh(pickQuad, new THREE.ShaderMaterial({ ...pickShader, side: THREE.DoubleSide })));
+        const border = new THREE.BufferGeometry().setFromPoints(corners);
+        border.setAttribute("pickColour", pickColours(4, { kind: "datum", id: object.id }, true));
+        const rim = new THREE.LineLoop(border, new THREE.ShaderMaterial(pickShader));
+        rim.userData.planeOutline = true;
+        this.pickDatums.add(new THREE.Mesh(pickQuad, new THREE.ShaderMaterial({ ...pickShader, side: THREE.DoubleSide })), rim);
       } else {
         const ends = this.axisEnds(object);
         this.datums.add(outline(ends, false));
@@ -3876,7 +3908,9 @@ export class ViewportScene {
         if (object.preview) continue;
         const grip = new THREE.BufferGeometry().setFromPoints(ends);
         grip.setAttribute("pickColour", pickColours(2, { kind: "axis", id: object.id }));
-        this.pickDatums.add(new THREE.Line(grip, new THREE.ShaderMaterial(pickShader)));
+        const picked = new THREE.Line(grip, new THREE.ShaderMaterial(pickShader));
+        picked.userData.axisGrip = true;
+        this.pickDatums.add(picked);
       }
     }
     for (const system of this.allDatumSystems()) {
@@ -4417,6 +4451,13 @@ export class ViewportScene {
     const datums = this.datumsShown;
     // A filter that takes datums alone, as the Type Filter Datum does, lets them be designated behind a solid too.
     const datumsOnly = this.filter !== undefined && [...this.filter].every((kind) => kind === "datum" || kind === "axis" || kind === "handle");
+    // An axis the filter refuses would hide the outline of a plane lying along it, as a plane seen edge-on does.
+    const refusedGrips: THREE.Object3D[] = [];
+    if (datums && this.filter && !this.filter.has("axis"))
+      this.pickDatums.traverse((object) => {
+        if (object.userData.axisGrip && object.visible) refusedGrips.push(object);
+      });
+    for (const grip of refusedGrips) grip.visible = false;
     for (const group of others) group.visible = false;
     this.pickComponents.visible = !datumsOnly;
     this.pickDatums.visible = datums;
@@ -4429,12 +4470,11 @@ export class ViewportScene {
     this.pickComponents.visible = !datumsOnly;
     this.pickDatums.visible = false;
     this.renderer.render(this.pickScene, this.camera);
-    // Coordinate systems are drawn in front of the geometry, so their axes and the borders of their planes
+    // Coordinate systems are drawn in front of the geometry, so their axes and the outlines of their planes
     // are designated in front of it, unless the filter takes neither planes nor axes, when they would hide
     // what it takes. The inside of a plane comes first only when the filter takes planes and no faces:
     // otherwise the three squares at an origin lying on a corner of the part would hide its faces there.
     const fronts = new Set<THREE.Object3D>(this.screenSized.filter((group) => group.parent === this.pickDatums));
-    let bordersDrawn = false;
     if (datums && fronts.size > 0 && (!this.filter || this.filter.has("datum") || this.filter.has("axis"))) {
       for (const group of others) group.visible = false;
       this.pickComponents.visible = false;
@@ -4443,11 +4483,9 @@ export class ViewportScene {
       for (const child of this.pickDatums.children) child.visible &&= fronts.has(child);
       const filled = this.filter !== undefined && this.filter.has("datum") && !this.filter.has("face");
       if (!filled) for (const fill of this.planeFills) fill.visible = false;
-      if (!filled) this.renderer.readRenderTargetPixels(this.pickTarget, 0, 0, PICK_WINDOW, PICK_WINDOW, this.beforeFront);
       this.renderer.clearDepth();
       this.renderer.render(this.pickScene, this.camera);
       for (const fill of this.planeFills) fill.visible = true;
-      bordersDrawn = !filled;
       this.pickDatums.children.forEach((child, k) => (child.visible = shown[k]!));
       this.pickDatums.visible = false;
     }
@@ -4456,14 +4494,7 @@ export class ViewportScene {
     this.renderer.autoClear = true;
     this.pickDatums.visible = datums;
     this.renderer.readRenderTargetPixels(this.pickTarget, 0, 0, PICK_WINDOW, PICK_WINDOW, this.pickPixels);
-    // A border is a line one pixel wide: it is designated, as an edge is, from anywhere in the window.
-    this.borderPixels.fill(0);
-    if (bordersDrawn) {
-      for (let k = 0; k < this.borderPixels.length; k++) {
-        const changed = [0, 1, 2, 3].some((byte) => this.pickPixels[k * 4 + byte] !== this.beforeFront[k * 4 + byte]);
-        if (changed && decodePick(codeAt(this.pickPixels, k * 4))?.kind === "datum") this.borderPixels[k] = 1;
-      }
-    }
+    for (const grip of refusedGrips) grip.visible = true;
     this.renderer.setRenderTarget(null);
     this.camera.clearViewOffset();
   }
@@ -4523,7 +4554,7 @@ export class ViewportScene {
     this.pickWindow(x, y);
     const arrow = resolvePick(this.pickPixels, PICK_WINDOW, new Set<PickKind>(["handle"]));
     if (arrow) return arrow;
-    const pick = resolvePick(this.pickPixels, PICK_WINDOW, this.internalFilter(), this.borderPixels, this.curvesFirst);
+    const pick = resolvePick(this.pickPixels, PICK_WINDOW, this.internalFilter(), this.curvesFirst);
     return pick && this.external(pick);
   }
 
