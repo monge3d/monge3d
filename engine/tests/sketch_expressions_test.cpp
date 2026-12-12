@@ -247,6 +247,85 @@ TEST_CASE("a rectangle whose side middles are held on the axes stays centred whe
   checkSound(document);
 }
 
+namespace {
+
+// A plate 31 wide and h high, centred on the origin, less a disc of radius 5.75 centred off from
+// the y axis, extruded 3 with the region kept by the point `seed` once its curves cross.
+Document seededPlate(const std::array<double, 2>& seed) {
+  Json plate = rectangle(datum("XY"), -15.5, -7.5, 15.5, 7.5);
+  plate["entities"].push_back({{"id", 5}, {"type", "point"}, {"x", 0.0}, {"y", -7.5}, {"construction", true}});
+  plate["entities"].push_back({{"id", 6}, {"type", "point"}, {"x", 15.5}, {"y", 0.0}, {"construction", true}});
+  plate["entities"].push_back(point(7, -0.5, 0.0));
+  plate["entities"].push_back({{"id", 20}, {"type", "circle"}, {"center", 7}, {"radius", 5.75}});
+  plate["constraints"] = {{{"id", 1}, {"type", "horizontal"}, {"refs", {11}}},
+                          {{"id", 2}, {"type", "perpendicular"}, {"refs", {11, 12}}},
+                          {{"id", 3}, {"type", "perpendicular"}, {"refs", {12, 13}}},
+                          {{"id", 4}, {"type", "perpendicular"}, {"refs", {13, 14}}},
+                          {{"id", 5}, {"type", "hdistance"}, {"refs", {1, 2}}, {"value", 31.0}},
+                          {{"id", 6}, {"type", "vdistance"}, {"refs", {2, 3}}, {"value", 15.0}, {"name", "h"}},
+                          {{"id", 7}, {"type", "midpoint"}, {"refs", {5, 11}}},
+                          {{"id", 8}, {"type", "pointOnLine"}, {"refs", {5, sketch::yAxisLine}}},
+                          {{"id", 9}, {"type", "midpoint"}, {"refs", {6, 12}}},
+                          {{"id", 10}, {"type", "pointOnLine"}, {"refs", {6, sketch::xAxisLine}}},
+                          {{"id", 11}, {"type", "pointLineDistance"}, {"refs", {7, sketch::yAxisLine}}, {"value", 0.5}},
+                          {{"id", 12}, {"type", "pointOnLine"}, {"refs", {7, sketch::xAxisLine}}}};
+  Document document;
+  document.add("sketch", plate);
+  const Json curves = {11, 12, 13, 14, 20};
+  document.add("extrude", {{"sketch", 1},
+                           {"curves", curves},
+                           {"fallbackRegions", {{{"curves", curves}, {"outer", {11, 12, 13, 14}}, {"point", seed}}}},
+                           {"end", 3.0}});
+  return document;
+}
+
+void checkStats(const Document& document, int faces, int edges, double volume, double area) {
+  const Json stats = document.state()["stats"];
+  CHECK(stats["valid"] == true);
+  CHECK(stats["faces"] == faces);
+  CHECK(stats["edges"] == edges);
+  CHECK_THAT(stats["volume"].get<double>(), WithinRel(volume, 1e-9));
+  CHECK_THAT(stats["area"].get<double>(), WithinRel(area, 1e-9));
+}
+
+}  // namespace
+
+TEST_CASE("a region its curves cut in two once a dimension changes keeps the piece nearest to its seed") {
+  constexpr double radius = 5.75;
+  constexpr double centre = -0.5;
+  constexpr double thick = 3.0;
+  // The plate h high less the disc, cut by the disc into a piece on each side once h / 2 < radius.
+  const auto piece = [&](double h, bool left) {
+    const double half = h / 2.0;
+    const double chord = std::sqrt(radius * radius - half * half);
+    const double turn = std::asin(half / radius);
+    const double wide = left ? centre + 15.5 : 15.5 - centre;
+    const double face = wide * h - (half * chord + radius * radius * turn);
+    const double around = h + 2.0 * (wide - chord) + 2.0 * radius * turn;
+    return std::pair{face * thick, 2.0 * face + around * thick};
+  };
+  const double whole = 31.0 * 15.0 - pi * radius * radius;
+
+  // The seed above the disc, nearer to the cap of the disc left over the plate than to either piece.
+  Document document = seededPlate({-1.5, 6.9166666667});
+  // The seam of the bore counts.
+  checkStats(document, 7, 15, whole * thick, 2.0 * whole + thick * (2.0 * (31.0 + 15.0) + 2.0 * pi * radius));
+  document.add("chamfer", {{"edges", {"edge(extrude:2:end|extrude:2:side:14)"}}, {"distance", 2.0}});
+  document.updateExpression("h", "11.25", "");
+  const auto [left, leftArea] = piece(11.25, true);
+  checkStats(document, 7, 15, left - 2.0 * 11.25, leftArea + 11.25 * (2.0 * std::numbers::sqrt2 - 4.0) - 4.0);
+  document.makeCurrent(2);
+  checkStats(document, 6, 12, left, leftArea);
+  document.makeCurrent(0);
+  checkSound(document);
+
+  Document mirrored = seededPlate({1.5, 6.9166666667});
+  mirrored.updateExpression("h", "11.25", "");
+  const auto [right, rightArea] = piece(11.25, false);
+  checkStats(mirrored, 6, 12, right, rightArea);
+  checkSound(mirrored);
+}
+
 TEST_CASE("a part file of version 1 opens with expressions only for dimensions given as formulas") {
   Document original;
   original.addExpression({"p6", "12", "length"});

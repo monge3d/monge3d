@@ -90,6 +90,11 @@ struct ProfileCurve {
 struct Region {
   std::vector<std::uint32_t> curves;
   std::optional<std::array<double, 2>> point;
+  // The curves of its outer boundary, the others bounding its holes. Given
+  // with a point, a region that the curves no longer bound as one becomes the
+  // piece of what lies inside the outer curves and outside the others that is
+  // nearest to the point.
+  std::vector<std::uint32_t> outer;
 };
 
 // Moves the boundary of a section in its plane before it is swept; positive is
@@ -121,6 +126,8 @@ struct Profile {
   Frame frame;
   std::vector<ProfileCurve> curves;
   std::vector<Region> regions;
+  // Taken in place of the loops of the curves when those cross or overlap.
+  std::vector<Region> fallbackRegions;
   ProfileOffset offset;
   // Regions and offsets are not available to a profile that has wires.
   std::vector<ProfileWire> wires;
@@ -130,6 +137,7 @@ struct RegionInfo {
   std::vector<std::uint32_t> curves;
   std::array<double, 2> point{};
   double area = 0.0;
+  std::vector<std::uint32_t> outer;
 };
 
 // How many chains the curves of a profile make, taken without regions: those

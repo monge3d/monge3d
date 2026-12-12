@@ -1660,13 +1660,16 @@ SweptSection sectionOf(Context& ctx, const Json& params, const std::optional<Vec
       keepCurves(profile, params["curves"]);
     }
   }
-  for (const auto& source : params.value("regions", Json::array())) {
-    kernel::Region region;
-    region.curves = source.value("curves", std::vector<std::uint32_t>{});
-    if (source.contains("point")) {
-      region.point = source["point"].get<std::array<double, 2>>();
+  for (const char* key : {"regions", "fallbackRegions"}) {
+    for (const auto& source : params.value(key, Json::array())) {
+      kernel::Region region;
+      region.curves = source.value("curves", std::vector<std::uint32_t>{});
+      if (source.contains("point")) {
+        region.point = source["point"].get<std::array<double, 2>>();
+      }
+      region.outer = source.value("outer", std::vector<std::uint32_t>{});
+      (std::string(key) == "regions" ? profile.regions : profile.fallbackRegions).push_back(std::move(region));
     }
-    profile.regions.push_back(std::move(region));
   }
   if (params.contains("offset")) {
     const Json& offset = params["offset"];
@@ -6264,7 +6267,7 @@ Json regionsOf(const Json& params, State& state) {
     return regions;
   }
   for (const auto& region : kernel::profileRegions(profile)) {
-    regions.push_back({{"curves", region.curves}, {"point", region.point}, {"area", region.area}});
+    regions.push_back({{"curves", region.curves}, {"point", region.point}, {"area", region.area}, {"outer", region.outer}});
   }
   return regions;
 }

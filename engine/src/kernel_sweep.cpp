@@ -22,6 +22,9 @@
 #include <TopoDS_Iterator.hxx>
 #include <gp_Ax1.hxx>
 
+#include <algorithm>
+#include <iterator>
+
 namespace kernel {
 
 using namespace detail;
@@ -307,6 +310,10 @@ Handle(Geom2d_Curve) flatCurve(const Piece& piece, const Planar& planar) {
   return GeomAPI::To2d(new Geom_TrimmedCurve(curve, first, last), planar.plane);
 }
 
+struct CrossingCurves : std::invalid_argument {
+  using std::invalid_argument::invalid_argument;
+};
+
 Section loopSection(Curves& curves, const Planar& planar) {
   auto& nodes = curves.nodes;
   auto& pieces = curves.pieces;
@@ -338,7 +345,7 @@ Section loopSection(Curves& curves, const Planar& planar) {
     return !piece.closed && (near(piece.from) || near(piece.to));
   };
   const auto crossing = [](const std::array<double, 2>& where) {
-    return std::invalid_argument("the curves of the profile cross or overlap at (" + std::to_string(where[0]) + ", " +
+    return CrossingCurves("the curves of the profile cross or overlap at (" + std::to_string(where[0]) + ", " +
                                  std::to_string(where[1]) + "): each loop must be separate from the others, or regions must be chosen");
   };
   // A free-form curve is met in the plane: the distance in space between a
@@ -606,13 +613,60 @@ TopoDS_Face boundingItsInside(const TopoDS_Face& face) {
   return TopoDS::Face(turned.Oriented(face.Orientation()));
 }
 
+// Whether a point lies in one of the areas some of the curves enclose by themselves.
+bool insideCurves(const Curves& curves, const std::set<std::uint32_t>& among, const Planar& planar, const gp_Pnt& point) {
+  Curves some;
+  for (const Piece& piece : curves.pieces) {
+    if (among.contains(piece.entity)) {
+      some.pieces.push_back(piece);
+    }
+  }
+  if (some.pieces.empty()) {
+    return false;
+  }
+  EntityByEdge unused;
+  const auto cells = cellsOf(some, planar, unused);
+  return std::any_of(cells.begin(), cells.end(), [&](const Cell& cell) { return inside(cell.face, point); });
+}
+
+// A region its curves no longer bound as one: of the cells inside its outer
+// curves and outside the others, the one nearest to its point.
+std::optional<std::size_t> nearestPiece(const Region& region, const std::vector<Cell>& cells, const Curves& curves,
+                                        const Planar& planar) {
+  if (!region.point) {
+    return std::nullopt;
+  }
+  const std::set<std::uint32_t> wanted(region.curves.begin(), region.curves.end());
+  const std::set<std::uint32_t> outer(region.outer.begin(), region.outer.end());
+  std::set<std::uint32_t> holes;
+  std::set_difference(wanted.begin(), wanted.end(), outer.begin(), outer.end(), std::inserter(holes, holes.end()));
+  const TopoDS_Vertex point = BRepBuilderAPI_MakeVertex(planar.lift(*region.point)).Vertex();
+  std::optional<std::size_t> nearest;
+  double least = std::numeric_limits<double>::infinity();
+  for (std::size_t k = 0; k < cells.size(); ++k) {
+    if (cells[k].curves.empty() || !std::includes(wanted.begin(), wanted.end(), cells[k].curves.begin(), cells[k].curves.end())) {
+      continue;
+    }
+    const gp_Pnt within = pointInside(cells[k].face, planar);
+    if (!insideCurves(curves, outer, planar, within) || insideCurves(curves, holes, planar, within)) {
+      continue;
+    }
+    BRepExtrema_DistShapeShape distance(point, cells[k].face);
+    if (distance.IsDone() && distance.Value() < least) {
+      least = distance.Value();
+      nearest = k;
+    }
+  }
+  return nearest;
+}
+
 // The section made of the regions chosen among the cells of the curves.
 // Regions that share a side become one face.
-Section regionSection(const Profile& profile, const Curves& curves, const Planar& planar) {
+Section regionSection(const std::vector<Region>& regions, const Curves& curves, const Planar& planar) {
   EntityByEdge entityOf;
   const auto cells = cellsOf(curves, planar, entityOf);
   std::vector<std::size_t> chosen;
-  for (const Region& region : profile.regions) {
+  for (const Region& region : regions) {
     const std::set<std::uint32_t> wanted(region.curves.begin(), region.curves.end());
     std::vector<std::size_t> candidates;
     for (std::size_t k = 0; k < cells.size(); ++k) {
@@ -624,6 +678,11 @@ Section regionSection(const Profile& profile, const Curves& curves, const Planar
     if (candidates.size() > 1 && region.point) {
       std::erase_if(candidates,
                     [&](std::size_t k) { return !inside(cells[k].face, planar.lift(*region.point)); });
+    }
+    if (candidates.empty() && !wanted.empty() && region.point && !region.outer.empty()) {
+      if (const auto piece = nearestPiece(region, cells, curves, planar)) {
+        candidates.push_back(*piece);
+      }
     }
     if (candidates.empty()) {
       throw std::runtime_error(wanted.empty()
@@ -769,7 +828,19 @@ Section buildSection(const Profile& profile, const Planar& planar) {
     throw std::invalid_argument("regions and offsets are only available to a section taken from a sketch alone");
   }
   Curves curves = makeCurves(profile, planar);
-  Section section = profile.regions.empty() ? loopSection(curves, planar) : regionSection(profile, curves, planar);
+  Section section;
+  if (!profile.regions.empty()) {
+    section = regionSection(profile.regions, curves, planar);
+  } else {
+    try {
+      section = loopSection(curves, planar);
+    } catch (const CrossingCurves&) {
+      if (profile.fallbackRegions.empty()) {
+        throw;
+      }
+      section = regionSection(profile.fallbackRegions, makeCurves(profile, planar), planar);
+    }
+  }
   if (profile.offset.kind != ProfileOffset::Kind::None) {
     return offsetSection(section, profile.offset, planar);
   }
@@ -987,6 +1058,13 @@ std::vector<RegionInfo> profileRegions(const Profile& profile) {
       GProp_GProps props;
       BRepGProp::SurfaceProperties(cell.face, props);
       info.area = props.Mass();
+      std::set<std::uint32_t> outer;
+      for (TopExp_Explorer edge(BRepTools::OuterWire(cell.face), TopAbs_EDGE); edge.More(); edge.Next()) {
+        if (entityOf.IsBound(edge.Current())) {
+          outer.insert(entityOf.Find(edge.Current()));
+        }
+      }
+      info.outer.assign(outer.begin(), outer.end());
       regions.push_back(std::move(info));
     }
     std::sort(regions.begin(), regions.end(),
