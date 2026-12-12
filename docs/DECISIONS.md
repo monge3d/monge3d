@@ -6200,7 +6200,7 @@ A section's region rule holds a seed point beside its curves. The extraction now
 - **Fallback regions.** An extrusion on plain curves may carry `fallbackRegions`, taken in place of the loops only when those cross or overlap (the crossing refusal, told by its type). The loops stay the way a section is built otherwise: regions there turned some plain polygons into invalid solids.
 - **Rebuild.** A section of regions sharing no curve is put in on its curves, as before, with `fallbackRegions` from the seeds when the record has one per region; a record without seeds rebuilds as before.
 - **Not settled.** The split cases differ along x only; inside the outer loop and outside the holes is one reading among others that leaves the cap out; the seed is taken as absolute, which a sketch on the identity frame cannot tell from sketch coordinates; the source moves its seed inside the piece it kept after each update, where ours stays where it was recorded, so a second edit in a row may differ.
-## 680. A vector a dialog holds is drawn as an arrow while the dialog is open
+## 681. A vector a dialog holds is drawn as an arrow while the dialog is open
 
 Reported by the maintainer on 2026-12-11: an edge clicked for an inferred vector (Move Face, the direction of a load) lit the edge and nothing more, so neither the vector understood nor its sense could be seen. The reference has the direction vector drawn as a gold conehead arrow that a double-click reverses.
 

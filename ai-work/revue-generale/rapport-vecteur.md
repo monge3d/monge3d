@@ -1,4 +1,4 @@
-# Drawn vector of a dialog (decision 680)
+# Drawn vector of a dialog (decision 681)
 
 Reported: an edge picked as an inferred vector (Move Face, a simulation load) only lit the edge.
 
