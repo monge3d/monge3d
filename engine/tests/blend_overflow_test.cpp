@@ -3,6 +3,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -553,4 +554,138 @@ TEST_CASE("a chamfer on an edge that ends on a round wall is carried on past tha
   const double gone = section + 10.0 * (3.5 + top) + 4.4 * 4.4 / 2.0 + wall + 42.0 + 8.0 + 4.0;
   CHECK_THAT(before.area - after.area, WithinRel(2.0 * (gone - std::sqrt(2.0) * section), 1e-7));
   checkNamed(chamfered);
+}
+
+namespace {
+
+// A block 40 x 30 x 10 with a slot 10 wide from the face y = 0 to y = 12, its floor at z = 4, the corners
+// at its far end rounded to a radius of 2 about (17, 10) and (23, 10).
+kernel::Solid roundedSlot() {
+  const kernel::Solid cutter = kernel::Solid::box({15.0, -1.0, 4.0}, 10.0, 13.0, 7.0, "s");
+  const std::array<std::uint32_t, 2> corners{edgeThrough(cutter, {15.0, 12.0, 7.5}), edgeThrough(cutter, {25.0, 12.0, 7.5})};
+  return kernel::Solid::box({0.0, 0.0, 0.0}, 40.0, 30.0, 10.0, "a").subtracted(cutter.filletEdges(corners, 2.0, 1));
+}
+
+kernel::Solid slotFloorBlended(const kernel::Solid& body, double radius) {
+  const double d = std::numbers::sqrt2;
+  const std::array<std::uint32_t, 5> chain{edgeThrough(body, {15.0, 5.0, 4.0}), edgeThrough(body, {17.0 - d, 10.0 + d, 4.0}), edgeThrough(body, {20.0, 12.0, 4.0}),
+                                           edgeThrough(body, {23.0 + d, 10.0 + d, 4.0}), edgeThrough(body, {25.0, 5.0, 4.0})};
+  return body.filletEdges(chain, radius, 7);
+}
+
+std::vector<std::string> sorted(std::vector<std::string> names) {
+  std::sort(names.begin(), names.end());
+  return names;
+}
+
+}  // namespace
+
+TEST_CASE("a floor blend wider than the rounded corners of a slot closes each corner on a point of the floor", "[blend-overflow]") {
+  const kernel::Solid body = roundedSlot();
+  const kernel::ShapeStats start = body.stats();
+  const double slot = 120.0 - 2.0 * (4.0 - pi);
+  REQUIRE(start.faces == 12);
+  REQUIRE_THAT(start.volume, WithinRel(12000.0 - 6.0 * slot, 1e-9));
+  REQUIRE_THAT(start.area, WithinRel(3896.0 + 12.0 * pi, 1e-9));
+
+  // Of the corner's radius, the library's blend: the corner face is a ball's, its contact with the floor the axis.
+  const kernel::Solid even = slotFloorBlended(body, 2.0);
+  const kernel::ShapeStats before = even.stats();
+  const double square = 4.0 * (1.0 - pi / 4.0);
+  CHECK(before.valid);
+  CHECK(before.faces == 17);
+  CHECK_THAT(before.volume, WithinRel(start.volume + 26.0 * square + 2.0 * (2.0 * pi / 3.0), 1e-9));
+  CHECK_THAT(before.area, WithinRel(start.area + 52.0 * (pi / 2.0 - 2.0) + 2.0 * square - 2.0 * pi, 1e-9));
+
+  // Wider: the contacts of the lines with the floor cross 0.2 past the axis, the lines' blends end on
+  // the planes through the ends of the arc and that point, and each corner's face spans between them.
+  const kernel::Solid wide = slotFloorBlended(body, 2.2);
+  const kernel::ShapeStats after = wide.stats();
+  const double r = 2.2;
+  const double t = 0.2;
+  const double section = r * r * (1.0 - pi / 4.0);
+  const double trimmed = r * r * (5.0 / 6.0 - pi / 4.0) * t;
+  // Integrated apart, by Gauss-Legendre over the exact sections of a corner.
+  const double cornerVolume = 2.5908766807;
+  const double cornerFace = 6.9750222752;
+  CHECK(after.valid);
+  CHECK(after.faces == before.faces);
+  CHECK(after.edges == before.edges);
+  CHECK(after.vertices == before.vertices);
+  CHECK_THAT(after.volume, WithinRel(start.volume + 26.0 * section - 4.0 * trimmed + 2.0 * cornerVolume, 1e-8));
+  const double lines = -r * (26.0 - 4.0 * t / 2.0) - r * 26.0 + r * (26.0 * pi / 2.0 - 4.0 * t * (pi / 2.0 - 1.0));
+  const double corners = 2.0 * (cornerFace - (2.0 + 2.0 * t + pi - 2.0) - 2.0 * (pi / 2.0) * r);
+  CHECK_THAT(after.area, WithinRel(start.area + lines + 2.0 * section + corners, 1e-8));
+  CHECK(facesOfKind(wide, kernel::FaceGeometry::Kind::Cylinder).size() == 5);
+  CHECK(facesOfKind(wide, kernel::FaceGeometry::Kind::Other).size() == 2);
+  CHECK(facesOfKind(wide, kernel::FaceGeometry::Kind::Torus).empty());
+  // Named as the library names its blend: a chamfer on an edge of it finds that edge again.
+  CHECK(sorted(wide.faceNames()) == sorted(even.faceNames()));
+  CHECK(sorted(wide.edgeNames()) == sorted(even.edgeNames()));
+  checkNamed(wide);
+
+  // Narrower than the corners, the contact with the floor of each corner is an arc of its own, where a
+  // corner closing on a point keeps a degenerate edge.
+  const kernel::ShapeStats narrow = slotFloorBlended(body, 1.5).stats();
+  CHECK(narrow.valid);
+  CHECK(narrow.faces == before.faces);
+  CHECK(narrow.edges == before.edges);
+  CHECK(before.edges == 41);
+}
+
+namespace {
+
+kernel::Solid stadium(double halfWidth, double z0, double height, const std::string& prefix) {
+  return kernel::Solid::box({-20.0, -halfWidth, z0}, 40.0, 2.0 * halfWidth, height, prefix)
+      .united(kernel::Solid::cylinder({-20.0, 0.0, z0}, {0.0, 0.0, 1.0}, halfWidth, height, prefix + "l"))
+      .united(kernel::Solid::cylinder({20.0, 0.0, z0}, {0.0, 0.0, 1.0}, halfWidth, height, prefix + "r"));
+}
+
+// A slot from y = 0 up, open at z = -9.2, its corners at z = -3.2 rounded to a radius of 2.
+kernel::Solid slotCutter(double x0, double x1, const std::string& prefix) {
+  const kernel::Solid box = kernel::Solid::box({x0, 0.0, -10.2}, x1 - x0, 10.0, 7.0, prefix);
+  const std::array<std::uint32_t, 2> corners{edgeThrough(box, {x0, 5.0, -3.2}), edgeThrough(box, {x1, 5.0, -3.2})};
+  return box.filletEdges(corners, 2.0, 1);
+}
+
+}  // namespace
+
+TEST_CASE("the floor blends of three slots wider than their rounded corners close each corner on a point", "[blend-overflow]") {
+  const kernel::Solid right = slotCutter(9.5, 20.0, "r");
+  const kernel::Frame across{{0.0, 0.0, 0.0}, {0.0, 1.0, 0.0}, {0.0, 0.0, 1.0}, {1.0, 0.0, 0.0}};
+  const kernel::Solid body = stadium(5.0, 0.0, 12.8, "a")
+                                 .united(stadium(3.0, -9.2, 9.2, "b"))
+                                 .subtracted(right)
+                                 .subtracted(slotCutter(-5.5, 5.5, "m"))
+                                 .subtracted(right.mirrored(across, "w"));
+  const double d = std::numbers::sqrt2;
+  std::vector<std::uint32_t> chain;
+  for (const double side : {1.0, -1.0}) {
+    for (const std::array<double, 3>& at : std::vector<std::array<double, 3>>{{9.5, 0.0, -7.2},
+                                                                             {11.5 - d, 0.0, -5.2 + d},
+                                                                             {14.75, 0.0, -3.2},
+                                                                             {18.0 + d, 0.0, -5.2 + d},
+                                                                             {20.0, 0.0, -7.2}}) {
+      chain.push_back(edgeThrough(body, {side * at[0], at[1], at[2]}));
+    }
+  }
+  for (const std::array<double, 3>& at : std::vector<std::array<double, 3>>{
+           {-5.5, 0.0, -7.2}, {-3.5 - d, 0.0, -5.2 + d}, {0.0, 0.0, -3.2}, {3.5 + d, 0.0, -5.2 + d}, {5.5, 0.0, -7.2}}) {
+    chain.push_back(edgeThrough(body, at));
+  }
+  const kernel::ShapeStats start = body.stats();
+  const kernel::Solid evenBody = body.filletEdges(chain, 2.0, 7);
+  const kernel::Solid wideBody = body.filletEdges(chain, 2.2, 7);
+  const kernel::ShapeStats even = evenBody.stats();
+  const kernel::ShapeStats wide = wideBody.stats();
+  // The corners' faces span between the slanted ends of the lines' blends, 0.2 past the axes at 2.2.
+  CHECK_THAT(even.volume, WithinRel(start.volume + 44.0 * 4.0 * (1.0 - pi / 4.0) + 6.0 * (2.0 * pi / 3.0), 1e-8));
+  const double r = 2.2;
+  CHECK_THAT(wide.volume, WithinRel(start.volume + 44.0 * r * r * (1.0 - pi / 4.0) - 12.0 * r * r * (5.0 / 6.0 - pi / 4.0) * 0.2 + 6.0 * 2.5908766807, 1e-8));
+  CHECK(wide.valid);
+  CHECK(wide.faces == even.faces);
+  CHECK(wide.edges == even.edges);
+  CHECK(facesOfKind(wideBody, kernel::FaceGeometry::Kind::Other).size() == 6);
+  CHECK(sorted(wideBody.faceNames()) == sorted(evenBody.faceNames()));
+  CHECK(sorted(wideBody.edgeNames()) == sorted(evenBody.edgeNames()));
 }

@@ -886,6 +886,37 @@ Solid Solid::filletEdges(std::span<const BlendSet> sets, const std::string& name
       for (const BlendSet& set : some) {
         blended.insert(blended.end(), set.edges.begin(), set.edges.end());
       }
+      const bool plain = std::none_of(some.begin(), some.end(), [](const BlendSet& set) { return !set.points.empty() || set.conic; });
+      const auto overflowEdges = [&] {
+        std::vector<detail::OverflowEdge> swept;
+        TopTools_IndexedMapOfShape edges;
+        TopExp::MapShapes(impl_->shape, TopAbs_EDGE, edges);
+        const auto edgeNames = nameEdges(impl_->shape, impl_->faceNames).canonical;
+        for (const BlendSet& set : some) {
+          for (const std::uint32_t id : set.edges) {
+            swept.push_back({edgeById(edges, id), set.radius, edgeNames[id - 1]});
+          }
+        }
+        return swept;
+      };
+      // Where an arc is tighter than the blend, its contact with the floor closes on a point: the
+      // library rolls past it or gives up.
+      const bool tighter = plain && std::any_of(some.begin(), some.end(), [&](const BlendSet& set) {
+        TopTools_IndexedMapOfShape edges;
+        TopExp::MapShapes(impl_->shape, TopAbs_EDGE, edges);
+        return std::any_of(set.edges.begin(), set.edges.end(), [&](std::uint32_t id) {
+          const BRepAdaptor_Curve curve(edgeById(edges, id));
+          return curve.GetType() == GeomAbs_Circle && curve.Circle().Radius() < set.radius - 1e-7 * std::max(1.0, set.radius);
+        });
+      });
+      if (tighter) {
+        if (auto cornered = detail::cornerBlended(impl_->shape, impl_->faceNames, overflowEdges(), namePrefix + ":")) {
+          auto impl = std::make_unique<Impl>();
+          impl->shape = std::move(cornered->shape);
+          impl->faceNames = std::move(cornered->faceNames);
+          return Solid(std::move(impl));
+        }
+      }
       std::vector<int> around = edgesAround(impl_->shape, blended);
       std::string failure;
       std::optional<detail::UnifiedBody> unified;
@@ -1044,17 +1075,9 @@ Solid Solid::filletEdges(std::span<const BlendSet> sets, const std::string& name
         impl->shape = *valid;
         return Solid(std::move(impl));
       }
-      if (std::none_of(some.begin(), some.end(), [](const BlendSet& set) { return !set.points.empty() || set.conic; })) {
+      if (plain) {
         interruption::check();
-        std::vector<detail::OverflowEdge> swept;
-        TopTools_IndexedMapOfShape edges;
-        TopExp::MapShapes(impl_->shape, TopAbs_EDGE, edges);
-        const auto edgeNames = nameEdges(impl_->shape, impl_->faceNames).canonical;
-        for (const BlendSet& set : some) {
-          for (const std::uint32_t id : set.edges) {
-            swept.push_back({edgeById(edges, id), set.radius, edgeNames[id - 1]});
-          }
-        }
+        const std::vector<detail::OverflowEdge> swept = overflowEdges();
         if (auto rolled = detail::sectionBlended(impl_->shape, impl_->faceNames, swept, false, namePrefix + ":")) {
           auto impl = std::make_unique<Impl>();
           impl->shape = std::move(rolled->shape);

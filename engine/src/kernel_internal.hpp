@@ -1162,6 +1162,13 @@ struct FullRounded {
 std::optional<FullRounded> fullRounded(const TopoDS_Shape& shape, const std::vector<std::string>& faceNames,
                                        const std::vector<OverflowEdge>& edges, const std::string& tag);
 
+// Concave blends along chains of lines and arcs where a floor meets walls square to it, an arc of a
+// radius under the blend's between two lines: its contacts with the floor close on the point where
+// the contacts of the lines cross, each section between the slanted ends of the lines' blends an arc
+// of the wall's radius tangent to both. Nothing when a chain is not such a chain.
+std::optional<Overflowed> cornerBlended(const TopoDS_Shape& shape, const std::vector<std::string>& faceNames,
+                                        const std::vector<OverflowEdge>& edges, const std::string& tag);
+
 // Each face drafted about its own plane; `angles` and `planes` run along `faces`.
 Combined draftedFaces(const Combined& input, const std::vector<TopoDS_Shape>& faces, const gp_Dir& direction,
                       const std::vector<double>& angles, const std::vector<gp_Pln>& planes);

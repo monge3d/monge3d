@@ -4,7 +4,26 @@
 
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepAdaptor_Surface.hxx>
+#include <BRepAlgoAPI_Common.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
+#include <BRepBuilderAPI_MakeSolid.hxx>
+#include <BRepBuilderAPI_Sewing.hxx>
+#include <BRepLib.hxx>
+#include <BRepPrimAPI_MakeHalfSpace.hxx>
+#include <ElSLib.hxx>
+#include <GeomAPI_Interpolate.hxx>
+#include <Geom_BSplineCurve.hxx>
+#include <Geom_BSplineSurface.hxx>
+#include <Precision.hxx>
+#include <Standard_Failure.hxx>
+#include <TColStd_Array1OfInteger.hxx>
+#include <TColStd_Array1OfReal.hxx>
+#include <TColStd_Array2OfReal.hxx>
+#include <TColStd_HArray1OfReal.hxx>
+#include <TColgp_Array2OfPnt.hxx>
+#include <TColgp_HArray1OfPnt.hxx>
+#include <TopoDS_Shell.hxx>
+#include <TopoDS_Solid.hxx>
 #include <BRepAlgoAPI_Fuse.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
@@ -1073,5 +1092,562 @@ std::optional<FullRounded> fullRounded(const TopoDS_Shape& shape, const std::vec
   }
   return done;
 }
+
+namespace {
+
+struct CornerPiece {
+  TopoDS_Shape solid;
+  TopoDS_Shape blendFace;
+  std::string name;
+};
+
+// A mirrored plane keeps its axis in a left-handed frame, whose normal is the axis reversed.
+std::optional<gp_Dir> outwardNormal(const TopoDS_Face& face) {
+  const BRepAdaptor_Surface surface(face);
+  if (surface.GetType() != GeomAbs_Plane) {
+    return std::nullopt;
+  }
+  const gp_Pln plane = surface.Plane();
+  gp_Dir normal = plane.Axis().Direction();
+  if (!plane.Position().Direct()) {
+    normal.Reverse();
+  }
+  if (face.Orientation() == TopAbs_REVERSED) {
+    normal.Reverse();
+  }
+  return normal;
+}
+
+TopoDS_Shape faceOfType(const TopoDS_Shape& shape, GeomAbs_SurfaceType type) {
+  TopoDS_Shape found;
+  for (TopExp_Explorer it(shape, TopAbs_FACE); it.More(); it.Next()) {
+    if (BRepAdaptor_Surface(TopoDS::Face(it.Current())).GetType() == type) {
+      if (!found.IsNull()) {
+        return {};
+      }
+      found = it.Current();
+    }
+  }
+  return found;
+}
+
+Handle(Geom_BSplineCurve) interpolated(const std::vector<gp_Pnt>& points, const Handle(TColStd_HArray1OfReal)& parameters) {
+  Handle(TColgp_HArray1OfPnt) given = new TColgp_HArray1OfPnt(1, static_cast<int>(points.size()));
+  for (std::size_t k = 0; k < points.size(); ++k) {
+    given->SetValue(static_cast<int>(k) + 1, points[k]);
+  }
+  GeomAPI_Interpolate interpolation(given, parameters, false, 1e-12);
+  interpolation.Perform();
+  if (!interpolation.IsDone()) {
+    return {};
+  }
+  return interpolation.Curve();
+}
+
+bool sameKnots(const Handle(Geom_BSplineCurve)& a, const Handle(Geom_BSplineCurve)& b) {
+  if (a->NbPoles() != b->NbPoles() || a->NbKnots() != b->NbKnots() || a->Degree() != b->Degree()) {
+    return false;
+  }
+  for (int k = 1; k <= a->NbKnots(); ++k) {
+    if (std::abs(a->Knot(k) - b->Knot(k)) > 1e-12 || a->Multiplicity(k) != b->Multiplicity(k)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// The blend of an arc of radius `R` under the radius `r` between the lines ending at `a0` and `b0`,
+// their contacts with the floor crossing at `apex`. Each section, at angle `alpha` on the slanted ends
+// of the lines' blends, is the arc of radius `R` through them tangent to both; it closes on the apex.
+std::optional<TopoDS_Face> cornerPatch(const gp_Pnt& a0, const gp_Pnt& b0, const gp_Pnt& apex, const gp_Dir& up, double r, double R,
+                                       const gp_Lin& spineA) {
+  constexpr int rows = 32;
+  std::vector<gp_Pnt> sideA;
+  std::vector<gp_Pnt> middle;
+  std::vector<gp_Pnt> sideB;
+  std::vector<gp_Pnt> weights;
+  Handle(TColStd_HArray1OfReal) parameters = new TColStd_HArray1OfReal(1, rows + 1);
+  const auto onSide = [&](const gp_Pnt& end, double alpha) {
+    return end.Translated(gp_Vec(end, apex) * (1.0 + std::cos(alpha)) + gp_Vec(up) * (r * (1.0 + std::sin(alpha))));
+  };
+  for (int k = 0; k <= rows; ++k) {
+    const double alpha = std::numbers::pi * (1.0 + 0.5 * k / rows);
+    parameters->SetValue(k + 1, alpha);
+    if (k == rows) {
+      sideA.push_back(apex);
+      sideB.push_back(apex);
+      middle.push_back(apex);
+      weights.emplace_back(1.0, alpha, 0.0);
+      continue;
+    }
+    const gp_Pnt e1 = onSide(a0, alpha);
+    const gp_Pnt e2 = onSide(b0, alpha);
+    const gp_Vec chord(e1, e2);
+    const double h = chord.Magnitude() / 2.0;
+    if (!(h > 1e-9) || h >= R) {
+      return std::nullopt;
+    }
+    const gp_Vec e = chord.Normalized();
+    const gp_Pnt m = e1.Translated(chord * 0.5);
+    gp_Vec normal(spineA.Location(), e1);
+    normal -= gp_Vec(spineA.Direction()) * normal.Dot(gp_Vec(spineA.Direction()));
+    gp_Vec toCentre = -(normal - e * normal.Dot(e));
+    if (toCentre.Magnitude() < 1e-12) {
+      return std::nullopt;
+    }
+    toCentre.Normalize();
+    const double d = std::sqrt(R * R - h * h);
+    const gp_Pnt centre = m.Translated(toCentre * d);
+    const double w = d / R;
+    const gp_Pnt control = centre.Translated(gp_Vec(centre, m) * (R * R / (d * d)));
+    sideA.push_back(e1);
+    sideB.push_back(e2);
+    middle.emplace_back(control.XYZ() * w);
+    weights.emplace_back(w, alpha, 0.0);
+  }
+  const Handle(Geom_BSplineCurve) a = interpolated(sideA, parameters);
+  const Handle(Geom_BSplineCurve) b = interpolated(sideB, parameters);
+  const Handle(Geom_BSplineCurve) mid = interpolated(middle, parameters);
+  const Handle(Geom_BSplineCurve) w = interpolated(weights, parameters);
+  if (a.IsNull() || b.IsNull() || mid.IsNull() || w.IsNull() || !sameKnots(a, b) || !sameKnots(a, mid) || !sameKnots(a, w)) {
+    return std::nullopt;
+  }
+  const int n = a->NbPoles();
+  TColgp_Array2OfPnt poles(1, n, 1, 3);
+  TColStd_Array2OfReal heights(1, n, 1, 3);
+  for (int i = 1; i <= n; ++i) {
+    const double weight = w->Pole(i).X();
+    if (!(weight > 0.0)) {
+      return std::nullopt;
+    }
+    poles.SetValue(i, 1, a->Pole(i));
+    poles.SetValue(i, 2, gp_Pnt(mid->Pole(i).XYZ() / weight));
+    poles.SetValue(i, 3, b->Pole(i));
+    heights.SetValue(i, 1, 1.0);
+    heights.SetValue(i, 2, weight);
+    heights.SetValue(i, 3, 1.0);
+  }
+  TColStd_Array1OfReal uKnots(1, a->NbKnots());
+  TColStd_Array1OfInteger uMults(1, a->NbKnots());
+  a->Knots(uKnots);
+  a->Multiplicities(uMults);
+  TColStd_Array1OfReal vKnots(1, 2);
+  vKnots.SetValue(1, 0.0);
+  vKnots.SetValue(2, 1.0);
+  TColStd_Array1OfInteger vMults(1, 2);
+  vMults.SetValue(1, 3);
+  vMults.SetValue(2, 3);
+  Handle(Geom_BSplineSurface) surface;
+  try {
+    surface = new Geom_BSplineSurface(poles, heights, uKnots, vKnots, uMults, vMults, a->Degree(), 2);
+  } catch (const Standard_Failure&) {
+    return std::nullopt;
+  }
+  BRepBuilderAPI_MakeFace face(surface, Precision::Confusion());
+  if (!face.IsDone()) {
+    return std::nullopt;
+  }
+  return face.Face();
+}
+
+std::optional<TopoDS_Face> planarFace(const gp_Pnt& at, const gp_Dir& normal, const std::vector<TopoDS_Edge>& edges) {
+  BRepBuilderAPI_MakeWire wire;
+  for (const TopoDS_Edge& edge : edges) {
+    wire.Add(edge);
+    if (!wire.IsDone()) {
+      return std::nullopt;
+    }
+  }
+  BRepBuilderAPI_MakeFace face(gp_Pln(at, normal), wire.Wire(), true);
+  if (!face.IsDone()) {
+    return std::nullopt;
+  }
+  return face.Face();
+}
+
+// The region between the floor, the wall of the arc, the slanted ends of the lines' blends and the patch.
+std::optional<CornerPiece> cornerPiece(const TopoDS_Face& wall, const gp_Pnt& a0, const gp_Pnt& b0, const gp_Pnt& arcMiddle, double span,
+                                       const gp_Pnt& apex, const gp_Dir& up, double r, double R, const gp_Lin& spineA) {
+  const std::optional<TopoDS_Face> patch = cornerPatch(a0, b0, apex, up, r, R, spineA);
+  if (!patch) {
+    return std::nullopt;
+  }
+  const Handle(Geom_Surface) surface = BRep_Tool::Surface(*patch);
+  double u1 = 0.0;
+  double u2 = 0.0;
+  double v1 = 0.0;
+  double v2 = 0.0;
+  surface->Bounds(u1, u2, v1, v2);
+  const gp_Pnt a = a0.Translated(gp_Vec(up) * r);
+  const gp_Pnt b = b0.Translated(gp_Vec(up) * r);
+  const TopoDS_Vertex atA0 = BRepBuilderAPI_MakeVertex(a0);
+  const TopoDS_Vertex atB0 = BRepBuilderAPI_MakeVertex(b0);
+  const TopoDS_Vertex atA = BRepBuilderAPI_MakeVertex(a);
+  const TopoDS_Vertex atB = BRepBuilderAPI_MakeVertex(b);
+  const TopoDS_Vertex atApex = BRepBuilderAPI_MakeVertex(apex);
+  const GC_MakeArcOfCircle bottom(b0, arcMiddle, a0);
+  if (!bottom.IsDone()) {
+    return std::nullopt;
+  }
+  BRepBuilderAPI_MakeEdge arc(bottom.Value(), atB0, atA0);
+  BRepBuilderAPI_MakeEdge slantA(surface->VIso(v1), atA, atApex);
+  BRepBuilderAPI_MakeEdge slantB(surface->VIso(v2), atB, atApex);
+  if (!arc.IsDone() || !slantA.IsDone() || !slantB.IsDone()) {
+    return std::nullopt;
+  }
+  const TopoDS_Edge floorA = BRepBuilderAPI_MakeEdge(atA0, atApex);
+  const TopoDS_Edge floorB = BRepBuilderAPI_MakeEdge(atApex, atB0);
+  const std::optional<TopoDS_Face> floor = planarFace(a0, up, {floorA, floorB, arc.Edge()});
+  const std::optional<TopoDS_Face> endA = planarFace(a0, gp_Dir(gp_Vec(up).Crossed(gp_Vec(a0, apex))),
+                                                     {floorA, slantA.Edge(), BRepBuilderAPI_MakeEdge(atA, atA0).Edge()});
+  const std::optional<TopoDS_Face> endB = planarFace(b0, gp_Dir(gp_Vec(up).Crossed(gp_Vec(b0, apex))),
+                                                     {floorB, slantB.Edge(), BRepBuilderAPI_MakeEdge(atB, atB0).Edge()});
+  if (!floor || !endA || !endB) {
+    return std::nullopt;
+  }
+  const gp_Cylinder cylinder = BRepAdaptor_Surface(wall).Cylinder();
+  double ua = 0.0;
+  double va = 0.0;
+  double ub = 0.0;
+  double vb = 0.0;
+  ElSLib::Parameters(cylinder, a0, ua, va);
+  ElSLib::Parameters(cylinder, b0, ub, vb);
+  const double turn = 2.0 * std::numbers::pi;
+  const double fromA = std::fmod(ub - ua + 2.0 * turn, turn);
+  const double start = std::abs(fromA - span) < 1e-6 ? ua : ub;
+  const double rise = r * gp_Vec(cylinder.Axis().Direction()).Dot(gp_Vec(up));
+  BRepBuilderAPI_MakeFace side(cylinder, start, start + span, std::min(va, va + rise), std::max(va, va + rise));
+  if (!side.IsDone()) {
+    return std::nullopt;
+  }
+  BRepBuilderAPI_Sewing sewing(1e-6);
+  for (const TopoDS_Face& face : {*patch, *floor, *endA, *endB, side.Face()}) {
+    sewing.Add(face);
+  }
+  sewing.Perform();
+  if (sewing.NbFreeEdges() != 0 || sewing.NbMultipleEdges() != 0) {
+    return std::nullopt;
+  }
+  TopoDS_Shell shell;
+  int shells = 0;
+  for (TopExp_Explorer it(sewing.SewedShape(), TopAbs_SHELL); it.More(); it.Next()) {
+    shell = TopoDS::Shell(it.Current());
+    ++shells;
+  }
+  if (shells != 1) {
+    return std::nullopt;
+  }
+  BRepBuilderAPI_MakeSolid made(shell);
+  if (!made.IsDone()) {
+    return std::nullopt;
+  }
+  TopoDS_Solid solid = made.Solid();
+  if (!BRepLib::OrientClosedSolid(solid) || !(volumeOf(solid) > 0.0)) {
+    return std::nullopt;
+  }
+  CornerPiece piece{solid, faceOfType(solid, GeomAbs_BSplineSurface), {}};
+  if (piece.blendFace.IsNull()) {
+    return std::nullopt;
+  }
+  return piece;
+}
+
+struct ChainEdge {
+  bool line = false;
+  std::array<TopoDS_Vertex, 2> ends;
+  std::array<std::optional<std::size_t>, 2> next;
+  TopoDS_Face floor;
+  TopoDS_Face wall;
+};
+
+std::optional<Overflowed> cornerBlendedOf(const TopoDS_Shape& shape, const std::vector<std::string>& faceNames,
+                                          const std::vector<OverflowEdge>& edges, const std::string& tag);
+
+}  // namespace
+
+std::optional<Overflowed> cornerBlended(const TopoDS_Shape& shape, const std::vector<std::string>& faceNames,
+                                        const std::vector<OverflowEdge>& edges, const std::string& tag) {
+  try {
+    return cornerBlendedOf(shape, faceNames, edges, tag);
+  } catch (const Standard_Failure&) {
+    return std::nullopt;
+  }
+}
+
+namespace {
+
+std::optional<Overflowed> cornerBlendedOf(const TopoDS_Shape& shape, const std::vector<std::string>& faceNames,
+                                          const std::vector<OverflowEdge>& edges, const std::string& tag) {
+  if (edges.empty()) {
+    return std::nullopt;
+  }
+  const double r = edges.front().size;
+  const double tolerance = 1e-7 * std::max(1.0, r);
+  TopTools_IndexedDataMapOfShapeListOfShape edgeFaces;
+  TopExp::MapShapesAndAncestors(shape, TopAbs_EDGE, TopAbs_FACE, edgeFaces);
+  TopTools_IndexedDataMapOfShapeListOfShape vertexFaces;
+  TopExp::MapShapesAndAncestors(shape, TopAbs_VERTEX, TopAbs_FACE, vertexFaces);
+  std::vector<ChainEdge> chain(edges.size());
+  for (std::size_t k = 0; k < edges.size(); ++k) {
+    if (!edges[k].first.IsNull() || std::abs(edges[k].size - r) > 1e-9 * std::max(1.0, r) || !edgeFaces.Contains(edges[k].edge) ||
+        facesBeside(edgeFaces, edges[k].edge).size() != 2) {
+      return std::nullopt;
+    }
+    const GeomAbs_CurveType type = BRepAdaptor_Curve(edges[k].edge).GetType();
+    if (type != GeomAbs_Line && type != GeomAbs_Circle) {
+      return std::nullopt;
+    }
+    chain[k].line = type == GeomAbs_Line;
+    TopExp::Vertices(TopoDS::Edge(edges[k].edge.Oriented(TopAbs_FORWARD)), chain[k].ends[0], chain[k].ends[1]);
+  }
+  for (std::size_t k = 0; k < edges.size(); ++k) {
+    for (int end = 0; end < 2; ++end) {
+      for (std::size_t other = 0; other < edges.size(); ++other) {
+        if (other == k || !(chain[other].ends[0].IsSame(chain[k].ends[end]) || chain[other].ends[1].IsSame(chain[k].ends[end]))) {
+          continue;
+        }
+        if (chain[k].next[end] || chain[other].line == chain[k].line) {
+          return std::nullopt;
+        }
+        chain[k].next[end] = other;
+      }
+    }
+  }
+  // The floor of an arc is its plane; a line shares it with the arc it meets.
+  bool corner = false;
+  for (std::size_t k = 0; k < edges.size(); ++k) {
+    if (chain[k].line) {
+      continue;
+    }
+    if (!chain[k].next[0] || !chain[k].next[1]) {
+      return std::nullopt;
+    }
+    for (const TopoDS_Face& face : facesBeside(edgeFaces, edges[k].edge)) {
+      (BRepAdaptor_Surface(face).GetType() == GeomAbs_Plane ? chain[k].floor : chain[k].wall) = face;
+    }
+    if (chain[k].floor.IsNull() || chain[k].wall.IsNull()) {
+      return std::nullopt;
+    }
+    corner = corner || BRepAdaptor_Curve(edges[k].edge).Circle().Radius() < r - tolerance;
+  }
+  if (!corner) {
+    return std::nullopt;
+  }
+  for (std::size_t k = 0; k < edges.size(); ++k) {
+    if (!chain[k].line) {
+      continue;
+    }
+    for (const std::optional<std::size_t>& arc : chain[k].next) {
+      if (!arc) {
+        continue;
+      }
+      if (!chain[k].floor.IsNull() && !chain[k].floor.IsSame(chain[*arc].floor)) {
+        return std::nullopt;
+      }
+      chain[k].floor = chain[*arc].floor;
+    }
+    if (chain[k].floor.IsNull()) {
+      return std::nullopt;
+    }
+    const std::vector<TopoDS_Face> beside = facesBeside(edgeFaces, edges[k].edge);
+    if (!beside[0].IsSame(chain[k].floor) && !beside[1].IsSame(chain[k].floor)) {
+      return std::nullopt;
+    }
+    chain[k].wall = beside[0].IsSame(chain[k].floor) ? beside[1] : beside[0];
+  }
+
+  // Lines: the wall a plane square to the floor, the edge concave, an end that meets no arc on planes square to it.
+  struct LineFrame {
+    gp_Pnt start;
+    gp_Dir along;
+    double length = 0.0;
+    gp_Dir up;
+    gp_Dir away;  // from the wall over the floor
+  };
+  std::vector<std::optional<LineFrame>> frames(edges.size());
+  for (std::size_t k = 0; k < edges.size(); ++k) {
+    if (!chain[k].line) {
+      continue;
+    }
+    const std::optional<gp_Dir> up = outwardNormal(chain[k].floor);
+    const std::optional<gp_Dir> away = outwardNormal(chain[k].wall);
+    if (!up || !away || std::abs(up->Dot(*away)) > 1e-9) {
+      return std::nullopt;
+    }
+    const gp_Pnt start = BRep_Tool::Pnt(chain[k].ends[0]);
+    const gp_Vec span(start, BRep_Tool::Pnt(chain[k].ends[1]));
+    if (span.Magnitude() < 1e-6) {
+      return std::nullopt;
+    }
+    LineFrame frame{start, gp_Dir(span), span.Magnitude(), *up, *away};
+    const gp_Pnt middle = start.Translated(span * 0.5);
+    // The floor runs on the side the wall faces and the wall rises on the side the floor faces: the edge is
+    // concave, and both are wide enough for the blend.
+    if (!inside(chain[k].floor, middle.Translated(gp_Vec(*away) * (0.95 * r))) || !inside(chain[k].wall, middle.Translated(gp_Vec(*up) * (0.95 * r)))) {
+      return std::nullopt;
+    }
+    const auto joined = [&](const TopoDS_Vertex& vertex) {
+      return (chain[k].next[0] && vertex.IsSame(chain[k].ends[0])) || (chain[k].next[1] && vertex.IsSame(chain[k].ends[1]));
+    };
+    if (!squareEnds(vertexFaces, edges[k].edge, chain[k].floor, chain[k].wall, joined)) {
+      return std::nullopt;
+    }
+    frames[k] = frame;
+  }
+
+  // Arcs: on the floor about an axis square to it, the void inside, the lines tangent to it.
+  struct Apex {
+    gp_Pnt point;
+    std::array<gp_Pnt, 2> ends;
+  };
+  std::vector<std::optional<Apex>> apexes(edges.size());
+  std::vector<double> used(edges.size(), 0.0);
+  std::vector<CornerPiece> pieces;
+  for (std::size_t k = 0; k < edges.size(); ++k) {
+    if (chain[k].line) {
+      continue;
+    }
+    const BRepAdaptor_Curve curve(edges[k].edge);
+    const gp_Circ circle = curve.Circle();
+    const double R = circle.Radius();
+    const std::optional<gp_Dir> up = outwardNormal(chain[k].floor);
+    const BRepAdaptor_Surface wall(chain[k].wall);
+    if (!up || R >= r - tolerance || std::abs(circle.Axis().Direction().Dot(*up)) < parallel || wall.GetType() != GeomAbs_Cylinder ||
+        std::abs(wall.Cylinder().Radius() - R) > tolerance || gp_Lin(wall.Cylinder().Axis()).Distance(circle.Location()) > tolerance ||
+        std::abs(wall.Cylinder().Axis().Direction().Dot(*up)) < parallel) {
+      return std::nullopt;
+    }
+    const gp_Pnt centre = circle.Location();
+    std::array<gp_Pnt, 2> ends;
+    std::array<gp_Pnt, 2> contact;
+    std::array<gp_Dir, 2> along;
+    for (int end = 0; end < 2; ++end) {
+      const std::size_t line = *chain[k].next[end];
+      const LineFrame& frame = *frames[line];
+      ends[end] = BRep_Tool::Pnt(chain[k].ends[end]);
+      if (frame.up.Dot(*up) < parallel || gp_Vec(ends[end], centre).Normalized().Dot(gp_Vec(frame.away)) < parallel) {
+        return std::nullopt;
+      }
+      contact[end] = ends[end].Translated(gp_Vec(frame.away) * r);
+      // Into the line from the end it shares with the arc.
+      along[end] = chain[k].ends[end].IsSame(chain[line].ends[0]) ? frame.along : frame.along.Reversed();
+    }
+    const gp_Vec cross = gp_Vec(along[0]).Crossed(gp_Vec(along[1]));
+    if (cross.Magnitude() < 1e-6) {
+      return std::nullopt;
+    }
+    const double s = gp_Vec(contact[0], contact[1]).Crossed(gp_Vec(along[1])).Dot(cross) / cross.SquareMagnitude();
+    const gp_Pnt apex = contact[0].Translated(gp_Vec(along[0]) * s);
+    if (apex.Distance(contact[1].Translated(gp_Vec(along[1]) * gp_Vec(contact[1], apex).Dot(gp_Vec(along[1])))) > tolerance) {
+      return std::nullopt;
+    }
+    for (int end = 0; end < 2; ++end) {
+      const double reach = gp_Vec(contact[end], apex).Dot(gp_Vec(along[end]));
+      if (!(reach > tolerance)) {
+        return std::nullopt;
+      }
+      used[*chain[k].next[end]] += reach;
+    }
+    const gp_Pnt middle = curve.Value((curve.FirstParameter() + curve.LastParameter()) / 2.0);
+    if (!inside(chain[k].floor, apex) || !inside(chain[k].wall, middle.Translated(gp_Vec(*up) * (0.95 * r)))) {
+      return std::nullopt;
+    }
+    const LineFrame& first = *frames[*chain[k].next[0]];
+    const gp_Lin spine(contact[0].Translated(gp_Vec(*up) * r), first.along);
+    std::optional<CornerPiece> piece =
+        cornerPiece(chain[k].wall, ends[0], ends[1], middle, curve.LastParameter() - curve.FirstParameter(), apex, *up, r, R, spine);
+    if (!piece) {
+      return std::nullopt;
+    }
+    piece->name = tag + edges[k].name;
+    pieces.push_back(std::move(*piece));
+    apexes[k] = Apex{apex, ends};
+  }
+
+  // Lines: their sections swept from end to end, cut where they meet an arc's blend.
+  for (std::size_t k = 0; k < edges.size(); ++k) {
+    if (!chain[k].line) {
+      continue;
+    }
+    const LineFrame& frame = *frames[k];
+    if (used[k] > frame.length - tolerance) {
+      return std::nullopt;
+    }
+    const std::optional<Profile> profile = profileOf(frame.start, frame.start.Translated(gp_Vec(frame.away) * r),
+                                                     frame.start.Translated(gp_Vec(frame.up) * r), gp_Vec(frame.away), frame.along, false);
+    if (!profile) {
+      return std::nullopt;
+    }
+    BRepPrimAPI_MakePrism prism(profile->face, gp_Vec(frame.along) * frame.length);
+    if (!prism.IsDone()) {
+      return std::nullopt;
+    }
+    TopoDS_Shape swept = prism.Shape();
+    const gp_Pnt inside = frame.start.Translated(gp_Vec(frame.along) * (frame.length / 2.0));
+    for (const std::optional<std::size_t>& arc : chain[k].next) {
+      if (!arc) {
+        continue;
+      }
+      const Apex& at = *apexes[*arc];
+      const int end = chain[*arc].ends[0].IsSame(chain[k].ends[0]) || chain[*arc].ends[0].IsSame(chain[k].ends[1]) ? 0 : 1;
+      const gp_Pnt& from = at.ends[end];
+      const gp_Dir normal(gp_Vec(frame.up).Crossed(gp_Vec(from, at.point)));
+      const TopoDS_Face plane = BRepBuilderAPI_MakeFace(gp_Pln(from, normal));
+      const TopoDS_Solid half = BRepPrimAPI_MakeHalfSpace(plane, inside).Solid();
+      BRepAlgoAPI_Common common(swept, half);
+      if (!common.IsDone() || common.HasErrors()) {
+        return std::nullopt;
+      }
+      swept = common.Shape();
+    }
+    CornerPiece piece{swept, faceOfType(swept, GeomAbs_Cylinder), tag + edges[k].name};
+    if (piece.blendFace.IsNull()) {
+      return std::nullopt;
+    }
+    pieces.push_back(std::move(piece));
+  }
+
+  TopTools_ListOfShape object;
+  object.Append(shape);
+  TopTools_ListOfShape tools;
+  double most = 0.0;
+  for (const CornerPiece& piece : pieces) {
+    tools.Append(piece.solid);
+    most += volumeOf(piece.solid);
+  }
+  BRepAlgoAPI_Fuse fuse;
+  fuse.SetArguments(object);
+  fuse.SetTools(tools);
+  fuse.SetNonDestructive(true);
+  fuse.SetFuzzyValue(1e-6);
+  fuse.Build();
+  if (!fuse.IsDone() || fuse.HasErrors()) {
+    return std::nullopt;
+  }
+  fuse.SimplifyResult(true, true);
+  const TopoDS_Shape result = fuse.Shape();
+  if (!singleValidSolid(result)) {
+    return std::nullopt;
+  }
+  // The pieces fill void and meet only on their ends: the body grows by their sum.
+  const double before = volumeOf(shape);
+  const double added = volumeOf(result) - before;
+  const double slack = 1e-6 * std::max(std::abs(before), 1.0);
+  if (!(added > slack) || std::abs(added - most) > slack + 1e-6 * most) {
+    return std::nullopt;
+  }
+  FaceNaming naming;
+  inheritNames(fuse, shape, faceNames, naming);
+  for (const CornerPiece& piece : pieces) {
+    auto images = facesOf(fuse.Modified(piece.blendFace));
+    if (images.empty() && !fuse.IsDeleted(piece.blendFace)) {
+      images.push_back(piece.blendFace);
+    }
+    naming.bind(images, piece.name);
+  }
+  return Overflowed{result, naming.inOrder(result, tag)};
+}
+
+}  // namespace
 
 }  // namespace kernel::detail
