@@ -421,6 +421,17 @@ describe("the gear in the editor", () => {
     return { editor, placed };
   }
 
+  it("leaves no free point for Hole: its helper points on the circles are construction", () => {
+    const draft = new Draft(openSketch(undefined));
+    const group = placeGear(draft, gear({ teeth: 18, bore: 6 }));
+    if (typeof group === "string") throw new Error(group);
+    const points = draft.data.entities.filter((entity) => entity.type === "point");
+    const helpers = draft.data.constraints.filter((constraint) => constraint.type === "pointOnCircle").map((constraint) => points.find((p) => p.id === constraint.refs[0])!);
+    expect(helpers).toHaveLength(4);
+    expect(helpers.every((p) => p.construction === true)).toBe(true);
+    expect(freePoints(draft.data.entities)).toEqual([]);
+  });
+
   it("reopens its dialog with its values on a double-click", () => {
     const { editor, placed } = editorWithGear();
     const point = placed.entities.find((id) => editor.current.data.entities.find((entity) => entity.id === id)?.type === "point")!;
@@ -485,12 +496,11 @@ describe("the points of a gear's sketch for a hole", () => {
   it("counts no point of a tooth flank as free, as the engine does", () => {
     expect(poles.size).toBeGreaterThan(18 * 2);
     expect(freePoints(entities).filter((id) => poles.has(id))).toEqual([]);
-    expect(freePoints(entities)).toHaveLength(3);
+    expect(freePoints(entities)).toEqual([]);
   });
 
-  it("takes the centre alone under All Points of Sketch, and a free point for them all", () => {
+  it("takes the centre or a pole alone under All Points of Sketch", () => {
     expect(seedsSketchPoints(entities, placed.center)).toBe(false);
     expect(seedsSketchPoints(entities, [...poles][0]!)).toBe(false);
-    expect(seedsSketchPoints(entities, freePoints(entities)[0]!)).toBe(true);
   });
 });

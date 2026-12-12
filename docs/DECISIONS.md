@@ -6192,6 +6192,9 @@ The maintainer's decision: the published history begins at a chosen commit of th
 - **Commit ids quoted in messages** are those of the working repository; they are not mapped to the published ones.
 - **Release notes** take the commits whose subject starts with `Merge` on the cleaned line, since it holds no merge commit.
 
+## NNN. The gear's helper points are construction points
+
+The points a gear leaves on its circles (to hold their orientation) are helpers, not design points. They are now construction points, so the "all points of sketch" rule of Hole, and the engine's free points, skip them. The interface rule now also counts the points a spline passes through as used, as the engine does, so both sides agree.
 ## NNN. The outline of a datum plane is designated as a line, from anywhere in the pick window (amends 243, 259 and 325)
 
 Maintainer's report on the released build: a plane of a datum coordinate system was taken for a sketch only by clicking inside it, while she clicked its outline. Measured on an empty part in Create Sketch in the default view: of 69 positions on or within 3 pixels of the outer sides and corners of the three planes, 26 designated nothing, the outer corner of each plane among them. The border of decision 259 counted as thin only where drawing it in front changed the pixel, which happened over a face and never over the empty background, where the plane had already been drawn; a datum plane of the part had no outline in the pick window at all.

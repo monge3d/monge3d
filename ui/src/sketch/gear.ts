@@ -497,8 +497,8 @@ export function placeGear(draft: Draft, params: GearParams, replaced?: GearGroup
   const firstId = data.nextId;
   const firstConstraint = data.constraints.length;
   const made: SketchEntity[] = [];
-  const point = (at: Vec2): number => {
-    const entity: SketchEntity = { id: data.nextId++, type: "point", x: at[0], y: at[1] };
+  const point = (at: Vec2, construction = false): number => {
+    const entity: SketchEntity = { id: data.nextId++, type: "point", x: at[0], y: at[1], ...(construction ? { construction: true } : {}) };
     made.push(entity);
     return entity.id;
   };
@@ -520,7 +520,7 @@ export function placeGear(draft: Draft, params: GearParams, replaced?: GearGroup
         const middle = piece.center[0] === params.center[0] && piece.center[1] === params.center[1] ? center : point(piece.center);
         ends.add(middle);
         curve({ type: "arc", center: middle, p1: piece.cw ? to : from, p2: piece.cw ? from : to });
-      } else curve({ type: "spline", points: [from, ...piece.poles.slice(1, -1).map(point), to], poles: true, degree: 3 });
+      } else curve({ type: "spline", points: [from, ...piece.poles.slice(1, -1).map((pole) => point(pole)), to], poles: true, degree: 3 });
     });
   }
   let pitch: number | undefined;
@@ -531,7 +531,8 @@ export function placeGear(draft: Draft, params: GearParams, replaced?: GearGroup
       pitch = data.nextId++;
       held.push({ id: pitch, type: "diameter", refs: [round.id], value: 2 * circle.radius, label: polar(params.center, circle.radius * 1.15, turn + Math.PI / 4), ...(pitchName ? { name: pitchName } : {}) });
     } else {
-      hold("pointOnCircle", [point(polar(params.center, circle.radius, turn)), round.id]);
+      // A helper, not a design point: construction, so "all points of sketch" does not drill it.
+      hold("pointOnCircle", [point(polar(params.center, circle.radius, turn), true), round.id]);
     }
   }
   if (shape.pitchLine) curve({ type: "line", p1: point(shape.pitchLine[0]), p2: point(shape.pitchLine[1]), construction: true });
