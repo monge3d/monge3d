@@ -461,6 +461,23 @@ TEST_CASE("clearance and threaded holes take their sizes from the ISO tables") {
                  "the thread is deeper than the hole"));
   CHECK(contains(refusal([&] { document.update(4, {{"type", "threaded"}, {"sketch", 3}, {"size", "M8"}, {"form", "counterbored"}, {"depthLimit", "throughBody"}}); }),
                  "a threaded hole is simple"));
+  // A thread off the table, its sizes entered by hand: an inch pipe thread, drilled below no table minor.
+  const Json inch = {{"type", "threaded"}, {"sketch", 3}, {"callout", "1/8-NPS"}, {"majorDiameter", 10.287}, {"minorDiameter", 8.48106},
+                     {"pitch", 0.9398}, {"tapDrill", 8.8392}, {"depthLimit", "throughBody"}};
+  document.update(4, inch);
+  CHECK_THAT(volume(document), WithinRel(blockVolume - pi * 4.4196 * 4.4196 * height, 1e-9));
+  CHECK(infoOf(document, 4)["thread"]["callout"] == "1/8-NPS");
+  CHECK_THAT(infoOf(document, 4)["thread"]["majorDiameter"].get<double>(), WithinRel(10.287, 1e-12));
+  CHECK_THAT(infoOf(document, 4)["thread"]["minorDiameter"].get<double>(), WithinRel(8.48106, 1e-12));
+  CHECK_THAT(infoOf(document, 4)["thread"]["pitch"].get<double>(), WithinRel(0.9398, 1e-12));
+  const kernel::ShapeStats piped = document.solid()->stats();
+  CHECK_THAT(piped.area, WithinRel(4600.0 - 2.0 * pi * 4.4196 * 4.4196 + 2.0 * pi * 4.4196 * height, 1e-9));
+  CHECK(piped.faces == 7);
+  CHECK(piped.edges == 15);
+  CHECK(piped.valid);
+  Json wide = inch;
+  wide["tapDrill"] = 10.5;
+  CHECK(contains(refusal([&] { document.update(4, wide); }), "the tap drill of 1/8-NPS lies from its minor to its major diameter"));
   // Two points: one thread on two walls, repeated by a pattern like the hole.
   document.update(3, points(faceRef(top), {{10.0, 12.5}, {30.0, 12.5}}));
   CHECK(infoOf(document, 4)["thread"]["faces"].size() == 2);

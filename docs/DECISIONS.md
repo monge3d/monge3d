@@ -6247,3 +6247,6 @@ An extrusion whose section takes curves of a sketch and curves in space lying in
 - **Each plane from where it lies.** The limits, given as values, apply from each curve's own plane; each plane gives one tool, its faces named `extrude:N:2:...` and on for the other planes.
 - **Refused.** Limits other than values, regions, an offset, a sheet, and tools of different planes sharing volume (a loop inside another could be a hole or a boss: neither is guessed). A plane that is not parallel is refused as before, as is every other sweep.
 - **Not settled.** The recorded part cuts through its body, so it does not tell this reading from a projection onto the sketch plane: that the source sweeps each curve from its place is not verified on a blind limit.
+## NNN. A threaded hole takes a thread entered by hand (amends 591)
+
+A hole tapped to an inch pipe thread could not be rebuilt: the table holds ISO metric sizes only. Without `size`, a threaded `hole` takes `majorDiameter`, `pitch`, `tapDrill` and optionally `minorDiameter` and `callout`, as the `thread` feature does; no inch table is added. The history import gives it the values the reference keeps as expressions of the hole, and refuses a thread whose angle is not 60 degrees. The Hole dialog offers no way to type such a thread: on a hole that has one it lists it in Size under its callout and keeps its values.

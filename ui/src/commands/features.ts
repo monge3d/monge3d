@@ -314,7 +314,9 @@ const DEPTH_LIMITS: [string, string][] = [["value", "Value"], ["untilSelected", 
 const THREAD_DEPTHS: [string, string][] = [["full", "Full"], ["1.0x", "1.0 x Diameter"], ["1.5x", "1.5 x Diameter"], ["2.0x", "2.0 x Diameter"], ["2.5x", "2.5 x Diameter"], ["3.0x", "3.0 x Diameter"], ["custom", "Custom"]];
 
 const CHAMFER_DEFAULTS = { startChamferOffset: "0.6", startChamferDiameter: "8", startChamferAngle: "45", endChamferOffset: "0.6", endChamferDiameter: "8", endChamferAngle: "45" };
-const majorOf = (size: string | undefined) => /^M([\d.]+)/.exec(size ?? "")?.[1];
+/** The thread size of a hole whose thread is not of the table: its sizes are kept as they are. */
+const ENTERED = "entered";
+const majorOf =(size: string | undefined) => /^M([\d.]+)/.exec(size ?? "")?.[1];
 
 /** The chamfers the hole of these values can have: a countersunk or tapered one has no start chamfer, only one through the body an end chamfer. */
 function holeChamfers(values: Record<string, string | undefined>) {
@@ -377,8 +379,8 @@ const hole: CommandDef = {
         choice("fit", "Fit", [["close", "Close (H12)"], ["normal", "Normal (H13)"], ["loose", "Loose (H14)"]]),
       ],
       threaded: [
-        fixed("Standard", "ISO Metric"),
-        choice("threadSize", "Size", THREAD_SIZES),
+        ...(state.values.threadSize === ENTERED ? [] : [fixed("Standard", "ISO Metric")]),
+        choice("threadSize", "Size", state.values.enteredThread ? [[ENTERED, (JSON.parse(state.values.enteredThread) as { callout?: string }).callout || "Custom"], ...THREAD_SIZES] : THREAD_SIZES),
         choice("threadDepthType", "Thread Depth", THREAD_DEPTHS),
         ...(state.values.threadDepthType === "custom" ? [number("threadDepth", "Depth of Thread", "mm")] : []),
         choice("handedness", "Rotation", [["right", "Right Hand"], ["left", "Left Hand"]]),
@@ -449,7 +451,9 @@ const hole: CommandDef = {
     if (type === "threaded") {
       const depthType = get.text("threadDepthType") || "full";
       const threadDepth = depthType === "custom" ? { threadDepth: get.num("threadDepth") } : {};
-      return { type: "hole", params: { type, size: get.text("threadSize"), ...(depthType !== "full" ? { threadDepthType: depthType } : {}), ...threadDepth, ...(get.text("handedness") === "left" ? { handedness: "left" } : {}), ...common } as unknown as ExtendedFeatureParams["hole"] };
+      const size = get.text("threadSize");
+      const sized = size === ENTERED ? (JSON.parse(get.text("enteredThread")) as object) : { size };
+      return { type: "hole", params: { type, ...sized, ...(depthType !== "full" ? { threadDepthType: depthType } : {}), ...threadDepth, ...(get.text("handedness") === "left" ? { handedness: "left" } : {}), ...common } as unknown as ExtendedFeatureParams["hole"] };
     }
     const params = {
       ...common,
@@ -475,7 +479,11 @@ const hole: CommandDef = {
       load.set("screwForm", p.form ?? "simple");
       load.set("screwType", (p as { screwType?: string }).screwType ?? "ISO 7721");
     } else if (type === "threaded") {
-      load.set("threadSize", p.size);
+      load.set("threadSize", p.size ?? ENTERED);
+      if (p.size === undefined) {
+        const { callout, majorDiameter, minorDiameter, pitch, tapDrill } = p as unknown as Record<string, unknown>;
+        load.set("enteredThread", JSON.stringify({ callout, majorDiameter, minorDiameter, pitch, tapDrill }));
+      }
       load.set("threadDepthType", p.threadDepthType ?? "full");
       load.num("threadDepth", p.threadDepth);
       load.set("handedness", p.handedness ?? "right");

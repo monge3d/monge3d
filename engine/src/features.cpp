@@ -2946,17 +2946,38 @@ Json standardHole(Context& ctx, Json& thread) {
     return params;
   }
   if (type == "threaded") {
-    const auto designation = standards::metricThread(params.at("size").get<std::string>());
+    // Without a size, a thread the table does not hold, entered by hand with its tap drill.
+    const bool entered = !params.contains("size");
+    std::string callout;
+    double major = 0.0;
+    double pitch = 0.0;
+    double minor = 0.0;
+    double tableDrill = 0.0;
+    if (entered) {
+      callout = params.value("callout", "");
+      major = ctx.num(params, "majorDiameter");
+      pitch = ctx.num(params, "pitch");
+      minor = params.contains("minorDiameter") ? ctx.num(params, "minorDiameter") : major - standards::minorFactor(true) * pitch;
+      if (!(pitch > 0.0 && minor > 0.0 && minor < major)) {
+        throw std::invalid_argument("a thread has a pitch, and a minor diameter less than its major diameter");
+      }
+    } else {
+      const auto designation = standards::metricThread(params.at("size").get<std::string>());
+      callout = designation.callout;
+      major = designation.size->diameter;
+      pitch = designation.pitch;
+      minor = standards::minorDiameterOf(designation, true);
+      tableDrill = standards::tapDrillOf(designation);
+    }
     if (params.value("form", "simple") != "simple") {
       throw std::invalid_argument("a threaded hole is simple");
     }
     params["form"] = "simple";
-    const double minor = standards::minorDiameterOf(designation, true);
-    const double tapDrill = params.contains("tapDrill") ? ctx.num(params, "tapDrill") : standards::tapDrillOf(designation);
+    const double tapDrill = entered || params.contains("tapDrill") ? ctx.num(params, "tapDrill") : tableDrill;
     // Below the minor diameter of the nut (ISO 68-1) the source refuses the hole, and past the major diameter
     // nothing would be left to tap.
-    if (!(tapDrill >= minor - 1e-9 && tapDrill <= designation.size->diameter + 1e-9)) {
-      throw std::invalid_argument("the tap drill of " + designation.callout + " lies from its minor to its major diameter");
+    if (!(tapDrill >= minor - 1e-9 && tapDrill <= major + 1e-9)) {
+      throw std::invalid_argument("the tap drill of " + (callout.empty() ? std::string("the thread") : callout) + " lies from its minor to its major diameter");
     }
     params["diameter"] = tapDrill;
     const std::string handedness = params.value("handedness", "right");
@@ -2965,13 +2986,13 @@ Json standardHole(Context& ctx, Json& thread) {
     }
     const std::string depthType = params.value("threadDepthType", "full");
     static const std::map<std::string, double> multiples = {{"1.0x", 1.0}, {"1.5x", 1.5}, {"2.0x", 2.0}, {"2.5x", 2.5}, {"3.0x", 3.0}};
-    thread = {{"callout", designation.callout},
+    thread = {{"callout", callout},
               {"form", "metric"},
               {"internal", true},
-              {"majorDiameter", designation.size->diameter},
+              {"majorDiameter", major},
               {"minorDiameter", minor},
               {"tapDrill", tapDrill},
-              {"pitch", designation.pitch},
+              {"pitch", pitch},
               {"angle", 60.0},
               {"starts", 1},
               {"handedness", handedness},
@@ -2979,14 +3000,14 @@ Json standardHole(Context& ctx, Json& thread) {
     if (depthType == "custom") {
       thread["length"] = ctx.num(params, "threadDepth");
     } else if (const auto found = multiples.find(depthType); found != multiples.end()) {
-      thread["length"] = found->second * designation.size->diameter;
+      thread["length"] = found->second * major;
     } else if (depthType != "full") {
       throw std::invalid_argument("the depth of a thread is full, custom, or 1.0x, 1.5x, 2.0x, 2.5x or 3.0x its diameter");
     }
     if (thread.contains("length") && !(thread["length"].get<double>() > 0.0)) {
       throw std::invalid_argument("the depth of a thread must be strictly positive");
     }
-    read = {{"size", designation.callout}, {"tapDrill", tapDrill}};
+    read = {{"size", callout}, {"tapDrill", tapDrill}};
     return params;
   }
   throw std::invalid_argument("unknown type of hole: " + type);
