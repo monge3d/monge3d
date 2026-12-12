@@ -24,6 +24,7 @@ import { attachAddress, attachTokenFile, bridgeAttach, listenAttach } from "./mc
 import { lineWriter, mcpServer, serveLines, standardInput } from "./mcpServer.mjs";
 import { makeProfile, removeProfile, sweepProfiles } from "./profiles.mjs";
 import { colourShare, GPU_PREFERENCE_KEY, gpuLogLine, gpuPreferenceCommand, graphicsAdapters, parseRegQuery, readGpuSettings } from "./gpu.mjs";
+import { holdQuit } from "./quit.mjs";
 import { reopenFiles, relaunchArguments } from "./restart.mjs";
 import { registerPartFiles } from "./partFiles.mjs";
 import { llmEndpoint, registerLlm } from "./llmEndpoint.mjs";
@@ -636,6 +637,7 @@ function start() {
     registerLlm(owner, ipcMain, llmEndpoint({ store: path.join(app.getPath("userData"), "llm.json"), safeStorage, fetch: (url, init) => net.fetch(url, init) }));
     registerPartFiles(ownerOf(() => window), ipcMain, path.join(app.getPath("userData"), "folders.json"), path.join(app.getPath("documents"), "Monge3D", "Standard Parts"));
     serveAttached(() => window);
+    const quit = holdQuit(app, ipcMain, owner);
 
     Menu.setApplicationMenu(null);
     window = new BrowserWindow({
@@ -658,6 +660,7 @@ function start() {
       },
     });
     window.on("page-title-updated", (event) => event.preventDefault());
+    quit.watch(window);
     repaintWhenShown(window);
     // Shown when the page says it started; a page that never says so is shown all the same.
     window.webContents.once("did-finish-load", () => setTimeout(() => splash.showMain(), 15000));
@@ -681,6 +684,7 @@ function start() {
     });
     let reloaded = false;
     window.webContents.on("render-process-gone", (_event, details) => {
+      quit.release();
       if (details.reason === "clean-exit") return;
       if (!reloaded && window) {
         reloaded = true;

@@ -71,6 +71,10 @@ export interface DesktopShell {
   setHighPerformanceGpu?(on: boolean): Promise<void>;
   /** Starts the program again with these part files open; the page has offered to save what changed first. */
   restart?(files: string[]): Promise<void>;
+  /** Once called, a close of the main window or a quit of the program is held and `callback` asked in its place. */
+  onCloseRequested?(callback: () => void): void;
+  /** Closes the main window, and so quits, without asking again. */
+  quit?(): Promise<void>;
   /** The graphics adapters Chromium found, the one it draws with marked. */
   graphicsCards?(): Promise<GraphicsAdapter[]>;
   /** The work area of every screen, in screen coordinates. */

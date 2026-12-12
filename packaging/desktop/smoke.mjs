@@ -4,8 +4,8 @@
 // Tries the desktop shell on Linux, in the toolchain container: starts the staged folder of
 // scripts/linux/package --stage-only through Playwright's Electron driver, plays the `firstpart`
 // bench scenario in its window, checks that the page sees the desktop API and that the loopback
-// server refuses a request without the shell's token, then closes the window and expects the
-// engine child to be gone. On the way, a part window is floated to a window of its own and closed.
+// server refuses a request without the shell's token, then closes the window, which asks Exit for
+// the part left with changes, answers Exit Without Saving and expects the engine child to be gone. On the way, a part window is floated to a window of its own and closed.
 //
 // With --display, the shell opens on the display of the environment (DISPLAY, WAYLAND_DISPLAY)
 // with the platform and GPU Chromium picks there (software WebGL where it gets none), its windows keep the size they open at, and the
@@ -173,10 +173,30 @@ try {
     const foreign = await fetch(`http://127.0.0.1:${port}/engine`, { method: "POST", body: "x" });
     if (foreign.status !== 403) problems.push(`a request without the token was answered ${foreign.status}`);
   }
+  // The part left with changes: closing the window asks Exit, a second close keeps the question, Cancel keeps the
+  // program, and Exit Without Saving quits.
+  const closeMain = () => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((w) => w.webContents.getURL() === "forge3d://app/")?.close());
+  const question = page.getByRole("alertdialog", { name: "Exit" });
+  await closeMain();
+  if (!(await question.waitFor({ timeout: 15000 }).then(() => true, () => false))) problems.push("closing the window with changes did not ask Exit");
+  else {
+    await closeMain();
+    await page.waitForTimeout(500);
+    if ((await question.count()) !== 1) problems.push("a second close did not keep the one question");
+    await page.screenshot({ path: path.join(shots, `${String(++index).padStart(2, "0")}-exit-asked.png`) });
+    await question.getByRole("button", { name: "Cancel" }).click();
+    await page.waitForTimeout(500);
+    if (!(await listWindows()).some((w) => w.url === "forge3d://app/")) problems.push("Cancel did not keep the window");
+    if (engines().length === 0) problems.push("Cancel did not keep the engine");
+    await closeMain();
+    const quit = new Promise((resolve) => app.process().once("exit", resolve));
+    await question.getByRole("button", { name: "Exit Without Saving" }).click();
+    if (!(await Promise.race([quit.then(() => true), new Promise((resolve) => setTimeout(() => resolve(false), 15000))]))) problems.push("Exit Without Saving did not quit");
+  }
 } catch (error) {
   problems.push(`scenario failed: ${error instanceof Error ? error.message : String(error)}`);
 } finally {
-  await app.close();
+  if (app.process().exitCode === null && app.process().signalCode === null) await app.close();
 }
 await new Promise((resolve) => setTimeout(resolve, 1000));
 if (engines().length > 0) problems.push("the engine still runs after the window was closed");

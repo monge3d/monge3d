@@ -78,6 +78,8 @@ async function play(browser, port, name, outputDirectory, log) {
   const page = await context.newPage();
   try {
     page.on("pageerror", (error) => problems.push(`page error: ${error.message}`));
+    // A part with changes holds a reload with the browser's own question, which a scenario always answers Leave.
+    page.on("dialog", (dialog) => void (dialog.type() === "beforeunload" ? dialog.accept() : dialog.dismiss()));
     page.on("console", (message) => {
       if (message.type() === "error") problems.push(`console error: ${message.text()}`);
     });

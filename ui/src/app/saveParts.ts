@@ -6,12 +6,12 @@ import { useSyncExternalStore } from "react";
 import { desktop } from "../desktop";
 import { drawComponents, workPart } from "./assembly";
 import { componentAt } from "./assemblyModel";
-import { engine, refresh, refreshSavedFlags, run, showDocument, writePartFile } from "./controller";
+import { engine, refresh, refreshSavedFlags, run, showDocument, sketchInProgress, writePartFile } from "./controller";
 import { uniquePartName } from "./openFile";
 import { changedWorkFiles, saveWorkFilesOf, unwrittenDocs } from "./partFiles";
 import { componentsShowing, memberNameProblem } from "./partFamiliesModel";
 import { openElsewhere, type ModifiedFile, type OpenPartUse } from "./partFilesModel";
-import { store } from "./store";
+import { store, type AppState } from "./store";
 
 /** The Save Parts dialog, and the same list asked at Close with Save and Close in place of Save. */
 interface SavePartsState {
@@ -20,13 +20,21 @@ interface SavePartsState {
    * Set when a Close asked: what closes once the files checked are written, or without them. `discard`
    * is false when a part listed stays open elsewhere, whose changes a Close Without Saving would not drop.
    */
-  closing: { title: string; close: () => Promise<void>; discard: boolean } | null;
+  closing: Closing | null;
   rows: ModifiedFile[];
   checked: ReadonlySet<number>;
   /** The documents the list was asked for, whose files the checked rows are written from. */
   roots: number[];
   /** Save As asked for a member of a family changed in the session, which is never saved in place. */
   member: MemberSaveAs | null;
+}
+
+interface Closing {
+  title: string;
+  close: () => Promise<void>;
+  discard: boolean;
+  /** The buttons of Exit, which name what closes. */
+  exit?: boolean;
 }
 
 interface MemberSaveAs {
@@ -105,6 +113,21 @@ export function askBeforeClosing(title: string, roots: readonly number[], close:
   });
 }
 
+/**
+ * Exit, asked by the desktop shell at a close of its window: the question of Close All Parts, with
+ * every part open, whose answer quits. A list that cannot be read still offers Exit Without Saving.
+ */
+export function askBeforeExit(quit: () => Promise<void>): void {
+  if (state.member || state.closing?.exit || exitSaving) return;
+  void run(async () => {
+    const roots = openRoots();
+    const rows = await modifiedUnder(roots).catch(() => null);
+    if (rows?.length === 0) return quit();
+    if (sketchInProgress()) return void store.set({ status: "Finish or exit the sketch before exiting" });
+    set({ open: true, closing: { title: "Exit", close: quit, discard: true, exit: true }, rows: rows ?? [], roots, checked: new Set((rows ?? []).map((each) => each.doc)) });
+  });
+}
+
 /** Every part open in a tab with the parts it shows. */
 export async function openPartUses(): Promise<OpenPartUse[]> {
   const uses: OpenPartUse[] = [];
@@ -139,8 +162,12 @@ export function saveBeforeClosing(title: string, roots: readonly number[], close
 export function saveChecked(): void {
   const { rows, checked, roots, closing } = state;
   set({ open: false, closing: null });
-  void run(() => writeThenClose(rows, checked, roots, closing), "Saving", false);
+  exitSaving = closing?.exit === true;
+  void run(() => writeThenClose(rows, checked, roots, closing).finally(() => (exitSaving = false)), "Saving", false);
 }
+
+// A second close of the window while Save and Exit writes is not asked again.
+let exitSaving = false;
 
 async function writeThenClose(rows: readonly ModifiedFile[], checked: ReadonlySet<number>, roots: readonly number[], closing: SavePartsState["closing"]): Promise<void> {
   const edited = (await editedMembers(roots)).filter((each) => checked.has(each.doc));
@@ -286,4 +313,27 @@ export function saveAll(askMembers = true): void {
     if (rows.length === 0) return void store.set({ status: "Every part open is saved: no file has changes" });
     await write(roots, rows);
   }, "Saving", false);
+}
+
+/** Whether a part open has changes no file holds, by the flags of the tabs' stars: the browser's question cannot wait for the engine. */
+export const unsavedChanges = ({ dirty, doc, openParts }: Pick<AppState, "dirty" | "doc" | "openParts">): boolean =>
+  (doc !== null && dirty) || openParts.some((each) => each.dirty);
+
+let quitGuarded = false;
+
+/** The desktop shell asks Exit at a close of its window; a browser asks its own question when a page with changes is left. */
+export function guardQuitting(): void {
+  if (quitGuarded) return;
+  quitGuarded = true;
+  const shell = desktop;
+  if (shell?.onCloseRequested && shell.quit) {
+    const quit = shell.quit;
+    return shell.onCloseRequested(() => askBeforeExit(quit));
+  }
+  if (shell) return;
+  window.addEventListener("beforeunload", (event) => {
+    if (!unsavedChanges(store.get())) return;
+    event.preventDefault();
+    event.returnValue = "";
+  });
 }

@@ -75,6 +75,12 @@ contextBridge.exposeInMainWorld("monge3dDesktop", {
     ipcRenderer.on("monge3d:window-shown", listener);
     return () => ipcRenderer.removeListener("monge3d:window-shown", listener);
   },
+  // From the first listener on, a close of the main window or a quit waits for the page, which quits by `quit`.
+  onCloseRequested: (callback) => {
+    ipcRenderer.on("monge3d:close-requested", () => callback());
+    ipcRenderer.send("monge3d:close-listening");
+  },
+  quit: () => ipcRenderer.invoke("monge3d:quit"),
   log: (line) => ipcRenderer.send("monge3d:log", String(line).slice(0, 2000)),
   probeResult: (result) => ipcRenderer.send("monge3d:probe-result", JSON.parse(JSON.stringify(result ?? null))),
   launch: () => ipcRenderer.invoke("monge3d:launch"),

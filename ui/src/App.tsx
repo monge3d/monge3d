@@ -39,6 +39,7 @@ import { GraphicsWindows } from "./viewport/Windows";
 import { DrawingDialogs } from "./drawing/DrawingPanels";
 import { startupDone } from "./splash/startup";
 import { listenForLaunchedFiles } from "./app/fileDrop";
+import { guardQuitting } from "./app/saveParts";
 import { serveWindowTools } from "./llm/window";
 
 export function App() {
@@ -51,6 +52,7 @@ export function App() {
       void app.start().finally(() => {
         startupDone();
         listenForLaunchedFiles();
+        guardQuitting();
         serveWindowTools();
       });
     }

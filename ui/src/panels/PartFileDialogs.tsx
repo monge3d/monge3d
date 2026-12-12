@@ -168,11 +168,11 @@ function SaveParts() {
           </button>
           {closing?.discard && (
             <button type="button" className={BUTTON_SECONDARY} onClick={saving.closeWithoutSaving}>
-              {t("Close Without Saving")}
+              {closing.exit ? t("Exit Without Saving") : t("Close Without Saving")}
             </button>
           )}
-          <button type="button" autoFocus className={BUTTON_PRIMARY} disabled={!closing && count === 0} onClick={saving.saveChecked}>
-            {closing ? t("Save and Close") : t("Save")}
+          <button type="button" autoFocus className={BUTTON_PRIMARY} disabled={closing ? rows.length === 0 : count === 0} onClick={saving.saveChecked}>
+            {closing?.exit ? t("Save and Exit") : closing ? t("Save and Close") : t("Save")}
           </button>
         </div>
       </div>
