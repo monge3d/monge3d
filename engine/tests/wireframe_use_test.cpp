@@ -61,6 +61,37 @@ TEST_CASE("curves in space are extruded as a section, alone or with the curves o
   mixed.update(2, {{"points", {at(30.0, 20.0, 0.0), at(0.0, 0.0, 3.0)}}});
   CHECK(contains(errorOf(mixed, 3), "only be swept together when they lie in one plane"));
 
+  // A circle in a plane parallel to the sketch's, beside the rectangle of the sketch, is swept from its own plane.
+  Document levels;
+  const Json square = rectangle(datum("XY"), 0.0, 0.0, 30.0, 20.0);
+  levels.add("sketch", square);
+  levels.add("circle", {{"center", at(50.0, 10.0, 3.0)}, {"radius", 4.0}});
+  levels.add("extrude", {{"sketch", 1}, {"section", {curveRef(2)}}, {"end", 5.0}});
+  REQUIRE(levels.bodies().size() == 2);
+  CHECK_THAT(volume(levels, "3:1"), WithinRel(3000.0, 1e-9));
+  CHECK_THAT(volume(levels, "3:2"), WithinRel(80.0 * pi, 1e-9));
+  CHECK_THAT(bodyOf(levels, "3:1").stats().area, WithinRel(1700.0, 1e-9));
+  CHECK_THAT(bodyOf(levels, "3:2").stats().area, WithinRel(72.0 * pi, 1e-9));
+  CHECK(bodyOf(levels, "3:2").stats().faces == 3);
+  CHECK(bodyOf(levels, "3:2").stats().edges == 3);
+  checkPoint(faceCentre(bodyOf(levels, "3:2"), "extrude:3:2:end"), {50.0, 10.0, 8.0});
+  checkSound(levels);
+  // Over the rectangle, its sweep runs into the other one: hole or boss is not guessed.
+  levels.update(2, {{"center", at(10.0, 10.0, 3.0)}, {"radius", 4.0}});
+  CHECK(contains(errorOf(levels, 3), "overlap once swept"));
+
+  // Both through a plate, as holes.
+  Document holed;
+  holed.add("block", {{"origin", at(-10.0, -10.0, -1.0)}, {"dx", 100.0}, {"dy", 40.0}, {"dz", 2.0}});
+  holed.add("sketch", square);
+  holed.add("circle", {{"center", at(50.0, 10.0, 1.0)}, {"radius", 4.0}});
+  holed.add("extrude", {{"sketch", 2}, {"section", {curveRef(3)}}, {"end", {{"type", "symmetricValue"}, {"value", 5.0}}}, {"boolean", "subtract"}});
+  CHECK_THAT(volume(holed), WithinRel(8000.0 - 1200.0 - 32.0 * pi, 1e-9));
+  CHECK_THAT(holed.solid()->stats().area, WithinRel(2.0 * (4000.0 - 600.0 - 16.0 * pi) + 560.0 + 200.0 + 16.0 * pi, 1e-9));
+  CHECK(holed.solid()->stats().faces == 11);
+  CHECK(holed.solid()->stats().edges == 27);
+  checkSound(holed);
+
   CHECK(contains(refusal([&] { document.add("extrude", {{"end", 10.0}}); }), "no section of curves"));
   Document open;
   open.add("line", {{"points", {at(0.0, 0.0, 0.0), at(10.0, 0.0, 0.0)}}});

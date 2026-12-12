@@ -6225,3 +6225,11 @@ Reported by the maintainer: the `deleteBody` feature existed (history import, Ne
 - **History.** Node "Delete Body (n)"; Edit Parameters reopens it on its bodies; suppressed it gives them back. A later feature naming a deleted body fails with the message of a missing body, as for one consumed by a Boolean. A body named twice is deleted once.
 - **Edit > Delete** on bodies alone still deletes nothing, and now says that Delete Body or the features that made them remove a body.
 - Tested in `bodies_test.cpp` (three blocks, two deleted: count, volume, faces, edges, validity; undo and redo; suppression; a Scale Body and an Offset Face on deleted bodies fail; a Unite on one is refused; every body deleted) and the `deletebody` scenario.
+
+## NNN. An extrusion sweeps curves in parallel planes each from its own plane
+
+An extrusion whose section takes curves of a sketch and curves in space lying in other planes parallel to it was refused. A part recorded from the reference modeler subtracts such a section.
+
+- **Each plane from where it lies.** The limits, given as values, apply from each curve's own plane; each plane gives one tool, its faces named `extrude:N:2:...` and on for the other planes.
+- **Refused.** Limits other than values, regions, an offset, a sheet, and tools of different planes sharing volume (a loop inside another could be a hole or a boss: neither is guessed). A plane that is not parallel is refused as before, as is every other sweep.
+- **Not settled.** The recorded part cuts through its body, so it does not tell this reading from a projection onto the sketch plane: that the source sweeps each curve from its place is not verified on a blind limit.

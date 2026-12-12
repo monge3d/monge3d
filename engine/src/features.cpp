@@ -1640,7 +1640,7 @@ std::optional<kernel::Frame> straightFrame(const std::vector<kernel::Curve>& cur
 
 }  // namespace
 
-SweptSection sectionOf(Context& ctx, const Json& params, const std::optional<Vec>* across) {
+SweptSection sectionOf(Context& ctx, const Json& params, const std::optional<Vec>* across, bool byPlane) {
   SweptSection section;
   kernel::Profile& profile = section.profile;
   const bool sketched = params.contains("sketch");
@@ -1703,12 +1703,36 @@ SweptSection sectionOf(Context& ctx, const Json& params, const std::optional<Vec
                                                  : "the curves of the section do not lie in one plane, or are all on one straight line");
     }
   }
+  std::vector<kernel::ProfileWire> wires = std::exchange(profile.wires, {});
+  auto wire = wires.begin();
   for (const kernel::Curve& curve : section.curves) {
+    kernel::Profile* into = &profile;
     if (!curve.liesIn(profile.frame)) {
+      into = nullptr;
+      if (byPlane && sketched) {
+        const Vec normal = profile.frame.normal;
+        const double level = dot(minus(curve.edgePlaceAtParameter(1, 0.0).point, profile.frame.origin), normal);
+        kernel::Frame shifted = profile.frame;
+        shifted.origin = plus(shifted.origin, scaled(normal, level));
+        if (curve.liesIn(shifted)) {
+          const auto known = std::find_if(section.levels.begin(), section.levels.end(), [&](const kernel::Profile& other) {
+            return std::abs(dot(minus(other.frame.origin, shifted.origin), normal)) < 1e-6;
+          });
+          if (known != section.levels.end()) {
+            into = &*known;
+          } else {
+            into = &section.levels.emplace_back();
+            into->frame = shifted;
+          }
+        }
+      }
+    }
+    if (into == nullptr) {
       throw std::runtime_error(sketched ? "the curves of the section are not in the plane of the sketch: curves of a sketch and curves "
                                           "in space can only be swept together when they lie in one plane"
                                         : "the curves of the section do not lie in one plane");
     }
+    into->wires.push_back(*wire++);
     for (const Vec& corner : curve.bounds()) {
       section.radius = std::max(section.radius, 2.0 * length(minus(corner, profile.frame.origin)));
     }
@@ -2479,7 +2503,7 @@ void applyExtrude(Context& ctx) {
       vector = unit(ctx.axis(given, "the direction of the extrusion").direction, "the direction of the extrusion");
     }
   }
-  const SweptSection section = sectionOf(ctx, params, &vector);
+  const SweptSection section = sectionOf(ctx, params, &vector, true);
   const kernel::Profile& profile = section.profile;
   const kernel::Frame& frame = profile.frame;
   const std::string prefix = "extrude:" + ctx.tag();
@@ -2493,6 +2517,11 @@ void applyExtrude(Context& ctx) {
     throw std::invalid_argument("the direction of the extrusion lies in the plane of its sketch");
   }
   const double leaving = dot(direction, frame.normal);
+  const bool levelled = !section.levels.empty();
+  if (levelled && (sheet || !profile.regions.empty() || profile.offset.kind != kernel::ProfileOffset::Kind::None)) {
+    throw std::invalid_argument("curves of the section in parallel planes take no region, no offset and no sheet");
+  }
+  const char* const valuesOnly = "curves of the section in parallel planes are extruded between limits given as values";
   if (sheet) {
     const auto valueOf = [&](const char* key, double fallback) {
       if (!params.contains(key)) {
@@ -2526,6 +2555,9 @@ void applyExtrude(Context& ctx) {
   // The form kept from the first documents: a flag, the sign of `end` saying
   // on which side of the sketch plane the body is gone through.
   if (params.value("throughAll", false)) {
+    if (levelled) {
+      throw std::invalid_argument(valuesOnly);
+    }
     if (state.bodies.empty()) {
       throw std::runtime_error("there is no body to go through");
     }
@@ -2549,6 +2581,26 @@ void applyExtrude(Context& ctx) {
   }
   if (draft != 0.0 && start.kind != Limit::Kind::Value) {
     throw std::invalid_argument("a draft from the start limit needs a start limit given as a value");
+  }
+  if (levelled) {
+    if (start.kind != Limit::Kind::Value || end.kind != Limit::Kind::Value) {
+      throw std::invalid_argument(valuesOnly);
+    }
+    // Each plane's curves are swept from where they lie.
+    std::vector<kernel::Solid> tools;
+    tools.push_back(kernel::Solid::extrude(profile, start.value, end.value, prefix, direction, draft));
+    for (std::size_t k = 0; k < section.levels.size(); ++k) {
+      kernel::Solid tool = kernel::Solid::extrude(section.levels[k], start.value, end.value, prefix + ":" + std::to_string(k + 2), direction, draft);
+      // A loop inside another of a different plane would be a hole or a boss: neither is guessed.
+      for (const kernel::Solid& other : tools) {
+        if (other.commonVolume(tool) > nothingRemoved) {
+          throw std::runtime_error("the loops of curves in different planes overlap once swept: draw them in one plane");
+        }
+      }
+      tools.push_back(std::move(tool));
+    }
+    combine(ctx, std::move(tools), boolean, params, section.body);
+    return;
   }
 
   // The plane a limit stops at, when it is a plane: a datum, or the plane of a face taken beyond its edges.

@@ -224,11 +224,14 @@ struct SweptSection {
   std::string body;
   double radius = 0.0;
   std::list<kernel::Curve> curves;
+  // The curves in space of each other plane parallel to the profile's, when asked for.
+  std::vector<kernel::Profile> levels;
 };
 // The section a feature names by `sketch`, `curves`, `regions`, `offset` and `section`.
 // `across`, given by an extrusion, is its direction when given as a vector: a
 // section of curves in space on one straight line spans its plane with it.
-SweptSection sectionOf(Context& ctx, const Json& params, const std::optional<Vec>* across = nullptr);
+// `byPlane` takes curves lying in planes parallel to the sketch into `levels`.
+SweptSection sectionOf(Context& ctx, const Json& params, const std::optional<Vec>* across = nullptr, bool byPlane = false);
 
 void applyBoss(Context& ctx);
 void applyPocket(Context& ctx);
